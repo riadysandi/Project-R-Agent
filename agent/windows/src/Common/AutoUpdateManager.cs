@@ -144,16 +144,19 @@ namespace ProjectR.Agent.Common
                 throw new Exception("File installer yang diunduh tidak valid atau ukuran terlalu kecil (" + (fi.Exists ? fi.Length : 0) + " bytes).");
             }
 
-            if (!string.IsNullOrEmpty(expectedSha256))
+            if (string.IsNullOrEmpty(expectedSha256))
             {
-                string actualSha256 = ComputeSha256(tempDownloadPath);
-                if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
-                {
-                    try { File.Delete(tempDownloadPath); } catch { }
-                    throw new Exception("Integritas biner gagal: Checksum SHA-256 tidak cocok! Diharapkan: " + expectedSha256 + ", Diperoleh: " + actualSha256);
-                }
-                if (logger != null) logger("[AUTO-UPDATE] Verifikasi SHA-256 VALID (" + actualSha256.Substring(0, 12) + "...). Integritas terjamin.");
+                try { File.Delete(tempDownloadPath); } catch { }
+                throw new Exception("Verifikasi integritas gagal: SHA-256 tidak ditemukan di manifest.json. Pembaruan dibatalkan (fail-closed).");
             }
+
+            string actualSha256 = ComputeSha256(tempDownloadPath);
+            if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                try { File.Delete(tempDownloadPath); } catch { }
+                throw new Exception("Integritas biner gagal: Checksum SHA-256 tidak cocok! Diharapkan: " + expectedSha256 + ", Diperoleh: " + actualSha256);
+            }
+            if (logger != null) logger("[AUTO-UPDATE] Verifikasi SHA-256 VALID (" + actualSha256.Substring(0, 12) + "...). Integritas terjamin.");
 
             // Replace existing installer in updates folder
             if (File.Exists(targetInstallerPath))

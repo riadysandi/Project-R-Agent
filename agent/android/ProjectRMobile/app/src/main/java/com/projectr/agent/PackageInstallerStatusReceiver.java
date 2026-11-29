@@ -20,7 +20,8 @@ public class PackageInstallerStatusReceiver extends BroadcastReceiver {
             case PackageInstaller.STATUS_PENDING_USER_ACTION:
                 Log.i(TAG, "Install pending user action. Mengarahkan konfirmasi ke user...");
                 Intent confirmIntent = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirmIntent != null) {
+                if (confirmIntent != null && confirmIntent.getComponent() != null
+                        && !context.getPackageName().equals(confirmIntent.getComponent().getPackageName())) {
                     confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     context.startActivity(confirmIntent);
                 }

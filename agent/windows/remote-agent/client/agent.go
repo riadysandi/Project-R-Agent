@@ -2,11 +2,11 @@ package client
 
 import (
 	"bufio"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -129,11 +129,15 @@ func (a *Agent) connectAndRun() error {
 
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
-		TLSClientConfig:  &tls.Config{InsecureSkipVerify: true}, // Allow custom enterprise certs
 	}
 
-	log.Printf("[Agent] Dialing relay server: %s", u.String())
-	conn, resp, err := dialer.Dial(u.String(), nil)
+	reqHeader := http.Header{}
+	if a.cfg.Token != "" {
+		reqHeader.Set("X-Agent-Token", a.cfg.Token)
+	}
+
+	log.Printf("[Agent] Dialing relay server: %s", u.Scheme+"://"+u.Host+u.Path)
+	conn, resp, err := dialer.Dial(u.String(), reqHeader)
 	if err != nil {
 		if resp != nil {
 			return fmt.Errorf("dial failed with status %d: %w", resp.StatusCode, err)

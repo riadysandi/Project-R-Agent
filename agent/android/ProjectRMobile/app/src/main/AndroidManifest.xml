@@ -93,7 +93,7 @@
         <!-- OTA Package Installer Status Receiver -->
         <receiver
             android:name=".PackageInstallerStatusReceiver"
-            android:exported="true" />
+            android:exported="false" />
 
         <!-- Remote Desktop Consent & Live Chat UI -->
         <activity

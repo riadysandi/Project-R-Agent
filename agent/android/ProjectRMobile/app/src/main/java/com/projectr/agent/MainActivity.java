@@ -49,9 +49,9 @@ public class MainActivity extends AppCompatActivity {
         // Ensure default preferences
         SharedPreferences prefs = getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
 
-        // Read intent extras if passed via ADB (e.g. am start --es server_url ... --es tag ...)
+        // Read intent extras only if device is not yet enrolled (initial ADB provisioning)
         Intent startIntent = getIntent();
-        if (startIntent != null) {
+        if (startIntent != null && !prefs.getBoolean("is_enrolled", false)) {
             SharedPreferences.Editor editor = prefs.edit();
             boolean changed = false;
             if (startIntent.hasExtra("server_url")) {
@@ -99,7 +99,7 @@ public class MainActivity extends AppCompatActivity {
         filter.addAction("com.projectr.agent.UNLOCK");
         filter.addAction(MdmPolicyManager.ACTION_POLICY_UPDATED);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            registerReceiver(lockReceiver, filter, Context.RECEIVER_EXPORTED);
+            registerReceiver(lockReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             registerReceiver(lockReceiver, filter);
         }
@@ -132,6 +132,9 @@ public class MainActivity extends AppCompatActivity {
         setIntent(intent);
         if (intent != null) {
             SharedPreferences prefs = getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+            if (prefs.getBoolean("is_enrolled", false)) {
+                return;
+            }
             SharedPreferences.Editor editor = prefs.edit();
             boolean changed = false;
             if (intent.hasExtra("server_url")) {

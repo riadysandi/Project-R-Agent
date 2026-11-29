@@ -21,18 +21,12 @@ import org.json.JSONObject;
 
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
-import java.security.SecureRandom;
-import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import javax.net.ssl.SSLContext;
-import javax.net.ssl.TrustManager;
-import javax.net.ssl.X509TrustManager;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -118,26 +112,11 @@ public class RemoteRelayClient {
     }
 
     private OkHttpClient buildOkHttpClient() {
-        OkHttpClient.Builder builder = new OkHttpClient.Builder()
+        return new OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
-                .pingInterval(25, TimeUnit.SECONDS);
-
-        try {
-            TrustManager[] trustAllCerts = new TrustManager[]{
-                    new X509TrustManager() {
-                        @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-                        @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-                        @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-                    }
-            };
-            SSLContext sslContext = SSLContext.getInstance("TLS");
-            sslContext.init(null, trustAllCerts, new SecureRandom());
-            builder.sslSocketFactory(sslContext.getSocketFactory(), (X509TrustManager) trustAllCerts[0]);
-            builder.hostnameVerifier((hostname, session) -> true);
-        } catch (Exception ignored) {}
-
-        return builder.build();
+                .pingInterval(25, TimeUnit.SECONDS)
+                .build();
     }
 
     private void refreshMetrics() {
@@ -253,7 +232,13 @@ public class RemoteRelayClient {
         }
 
         Log.i(TAG, "Dialing Go remote relay: " + url.replaceAll("token=[^&]+", "token=***"));
-        Request req = new Request.Builder().url(url).build();
+        Request.Builder reqBuilder = new Request.Builder().url(url);
+        SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+        String agentToken = prefs.getString("token", "");
+        if (agentToken != null && !agentToken.trim().isEmpty()) {
+            reqBuilder.header("X-Agent-Token", agentToken.trim());
+        }
+        Request req = reqBuilder.build();
         WebSocket ws = httpClient.newWebSocket(req, new WebSocketListener() {
             @Override
             public void onOpen(WebSocket ws, Response response) {

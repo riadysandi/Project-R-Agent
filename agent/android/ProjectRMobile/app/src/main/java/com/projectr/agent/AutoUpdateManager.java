@@ -10,10 +10,18 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.Log;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 public class AutoUpdateManager {
     private static final String TAG = "ProjectROTA";
@@ -87,7 +95,7 @@ public class AutoUpdateManager {
                     downloadUrl = serverUrl.replaceAll("/+$", "") + "/api/agent/download/apk";
                 }
 
-                performSilentInstall(context, downloadUrl);
+                performSilentInstall(context, serverUrl, downloadUrl);
             } catch (Exception e) {
                 Log.e(TAG, "Silent OTA Auto-update gagal: " + e.getMessage(), e);
                 setUpdating(false);
@@ -95,7 +103,83 @@ public class AutoUpdateManager {
         }).start();
     }
 
-    private static void performSilentInstall(Context context, String downloadEndpoint) throws Exception {
+    private static String fetchExpectedApkSha256(String serverUrl, String downloadEndpoint) throws Exception {
+        String manifestUrl = serverUrl.replaceAll("/+$", "") + "/api/agent/manifest";
+        URL url = new URL(manifestUrl);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("GET");
+        conn.setRequestProperty("Accept", "application/json");
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(true);
+
+        int code = conn.getResponseCode();
+        if (code != HttpURLConnection.HTTP_OK) {
+            throw new Exception("HTTP error code: " + code + " saat mengambil manifest OTA");
+        }
+
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                sb.append(line);
+            }
+        } finally {
+            conn.disconnect();
+        }
+
+        JSONObject manifest = new JSONObject(sb.toString());
+        JSONArray files = manifest.optJSONArray("files");
+        if (files == null) {
+            throw new Exception("Manifest OTA tidak memiliki daftar files");
+        }
+
+        String requestedName = "";
+        int lastSlash = downloadEndpoint.lastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash < downloadEndpoint.length() - 1) {
+            String candidate = downloadEndpoint.substring(lastSlash + 1).split("\\?")[0];
+            if (candidate.toLowerCase(Locale.US).endsWith(".apk")) {
+                requestedName = candidate;
+            }
+        }
+
+        String fallbackApkSha = "";
+        for (int i = 0; i < files.length(); i++) {
+            JSONObject entry = files.optJSONObject(i);
+            if (entry == null) continue;
+            String name = entry.optString("name", "").trim();
+            String sha = entry.optString("sha256", "").trim().toLowerCase(Locale.US);
+            if (!sha.matches("^[0-9a-f]{64}$")) continue;
+
+            if (!requestedName.isEmpty() && name.equalsIgnoreCase(requestedName)) {
+                return sha;
+            }
+            if (name.equalsIgnoreCase("ProjectR-Mobile-Guardian.apk")) {
+                return sha;
+            }
+            if (name.toLowerCase(Locale.US).endsWith(".apk") && fallbackApkSha.isEmpty()) {
+                fallbackApkSha = sha;
+            }
+        }
+
+        if (!fallbackApkSha.isEmpty()) {
+            return fallbackApkSha;
+        }
+        throw new Exception("SHA-256 APK tidak ditemukan di manifest OTA (fail-closed)");
+    }
+
+    private static String toHex(byte[] bytes) {
+        StringBuilder hex = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) {
+            hex.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return hex.toString();
+    }
+
+    private static void performSilentInstall(Context context, String serverUrl, String downloadEndpoint) throws Exception {
+        String expectedSha256 = fetchExpectedApkSha256(serverUrl, downloadEndpoint);
+        Log.i(TAG, "Manifest SHA-256 terverifikasi siap: " + expectedSha256.substring(0, 12) + "...");
+
         Log.i(TAG, "Mengunduh APK pembaruan dari: " + downloadEndpoint);
         URL url = new URL(downloadEndpoint);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -106,6 +190,7 @@ public class AutoUpdateManager {
 
         int code = conn.getResponseCode();
         if (code != HttpURLConnection.HTTP_OK) {
+            conn.disconnect();
             throw new Exception("HTTP error code: " + code + " saat mengunduh APK");
         }
 
@@ -124,31 +209,44 @@ public class AutoUpdateManager {
         int sessionId = installer.createSession(params);
         PackageInstaller.Session session = installer.openSession(sessionId);
 
-        try (InputStream in = conn.getInputStream();
-             OutputStream out = session.openWrite("projectr_ota_update", 0, contentLength > 0 ? contentLength : -1)) {
-            byte[] buffer = new byte[65536];
-            int read;
-            long totalRead = 0;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-                totalRead += read;
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream in = conn.getInputStream();
+                 OutputStream out = session.openWrite("projectr_ota_update", 0, contentLength > 0 ? contentLength : -1)) {
+                byte[] buffer = new byte[65536];
+                int read;
+                long totalRead = 0;
+                while ((read = in.read(buffer)) != -1) {
+                    digest.update(buffer, 0, read);
+                    out.write(buffer, 0, read);
+                    totalRead += read;
+                }
+                session.fsync(out);
+                Log.i(TAG, "File APK berhasil diunduh (" + totalRead + " bytes). Memverifikasi integritas SHA-256...");
+            } finally {
+                conn.disconnect();
             }
-            session.fsync(out);
-            Log.i(TAG, "File APK berhasil diunduh (" + totalRead + " bytes). Mengirim commit session ke sistem Android...");
+
+            String actualSha256 = toHex(digest.digest());
+            if (!expectedSha256.equalsIgnoreCase(actualSha256)) {
+                throw new SecurityException("Verifikasi SHA-256 APK gagal (expected=" + expectedSha256 + ", actual=" + actualSha256 + ")");
+            }
+            Log.i(TAG, "Verifikasi SHA-256 APK lolos. Mengirim commit session ke sistem Android...");
+
+            Intent statusIntent = new Intent(context, PackageInstallerStatusReceiver.class);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flags |= PendingIntent.FLAG_MUTABLE;
+            }
+            PendingIntent pendingIntent = PendingIntent.getBroadcast(context, sessionId, statusIntent, flags);
+
+            session.commit(pendingIntent.getIntentSender());
+            session.close();
+            Log.i(TAG, "Session instalasi commit berhasil dikirim. Android OS sedang memasang pembaruan di latar belakang...");
         } catch (Exception e) {
-            session.abandon();
+            try { session.abandon(); } catch (Exception ignored) {}
+            try { session.close(); } catch (Exception ignored) {}
             throw e;
         }
-
-        Intent statusIntent = new Intent(context, PackageInstallerStatusReceiver.class);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            flags |= PendingIntent.FLAG_MUTABLE;
-        }
-        PendingIntent pendingIntent = PendingIntent.getBroadcast(context, sessionId, statusIntent, flags);
-
-        session.commit(pendingIntent.getIntentSender());
-        session.close();
-        Log.i(TAG, "Session instalasi commit berhasil dikirim. Android OS sedang memasang pembaruan di latar belakang...");
     }
 }

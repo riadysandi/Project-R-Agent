@@ -43,7 +43,7 @@ namespace ProjectR.Agent.Common
 
     public class AgentConfig
     {
-        public const string CurrentVersion = "2.5.1";
+        public const string CurrentVersion = "2.5.2";
 
         public string ServerUrl { get; set; }
         public string Token { get; set; }
