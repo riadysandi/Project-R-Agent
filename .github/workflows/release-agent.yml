@@ -206,6 +206,43 @@ jobs:
           name: release-android
           path: release-assets
 
+      - name: Merge Android APKs into Manifest & Checksums
+        shell: bash
+        run: |
+          python3 - << 'PY'
+          import hashlib, json, os, glob
+
+          assets_dir = "release-assets"
+          manifest_path = os.path.join(assets_dir, "manifest.json")
+          if os.path.exists(manifest_path):
+              with open(manifest_path, "r", encoding="utf-8-sig") as f:
+                  manifest = json.load(f)
+          else:
+              manifest = {"version": "${{ needs.meta.outputs.tag_name }}".lstrip("v"), "channel": "stable", "platform": "windows", "files": []}
+
+          files_by_name = {entry.get("name"): entry for entry in manifest.get("files", []) if isinstance(entry, dict) and entry.get("name")}
+          for apk_path in sorted(glob.glob(os.path.join(assets_dir, "*.apk"))):
+              name = os.path.basename(apk_path)
+              h = hashlib.sha256()
+              with open(apk_path, "rb") as af:
+                  for chunk in iter(lambda: af.read(65536), b""):
+                      h.update(chunk)
+              files_by_name[name] = {
+                  "name": name,
+                  "size": os.path.getsize(apk_path),
+                  "sha256": h.hexdigest(),
+              }
+
+          manifest["files"] = [files_by_name[k] for k in sorted(files_by_name.keys())]
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=4)
+
+          checksum_path = os.path.join(assets_dir, "checksums.txt")
+          with open(checksum_path, "w", encoding="utf-8") as f:
+              for entry in manifest["files"]:
+                  f.write(f"{entry['sha256']}  {entry['name']}\n")
+          PY
+
       - name: Publish Combined GitHub Release
         uses: softprops/action-gh-release@v2
         with:
