@@ -23,6 +23,7 @@ public class HeartbeatService extends Service {
     private static final String TAG = "ProjectRHeartbeat";
     private static final String CHANNEL_ID = "project_r_guardian_silent_v2";
     public static final String ACTION_SYNC_NOW = "com.projectr.agent.ACTION_SYNC_NOW";
+    public static final String ACTION_WATCHDOG_WAKEUP = "com.projectr.agent.ACTION_WATCHDOG_WAKEUP";
     public static final String EXTRA_SYNC_REASON = "sync_reason";
     public static final String EXTRA_FORCE_INVENTORY = "force_inventory";
     public static final String PREF_LAST_HEARTBEAT_ATTEMPT_MS = "last_heartbeat_attempt_ms";
@@ -63,8 +64,11 @@ public class HeartbeatService extends Service {
                 .setAutoCancel(false)
                 .build();
         startForeground(1337, notification);
-        LocationHelper.ensureLocationUpdates(this);
-        MdmPolicyManager.applyCachedPolicies(this);
+        if (MdmPolicyManager.isUserUnlocked(this)) {
+            MdmPolicyManager.syncBootMirror(this);
+            LocationHelper.ensureLocationUpdates(this);
+            MdmPolicyManager.applyCachedPolicies(this);
+        }
         WatchdogJobService.schedulePeriodic(this);
     }
 
@@ -137,9 +141,13 @@ public class HeartbeatService extends Service {
                     }
 
                     try {
-                        int nextInterval = sendHeartbeat(forceInv);
-                        if (nextInterval >= 15 && nextInterval <= 86400) {
-                            heartbeatIntervalSec = nextInterval;
+                        boolean ok = sendHeartbeat(forceInv);
+                        int cachedInterval = MdmPolicyManager.getBootConfigPrefs(this).getInt(PREF_HEARTBEAT_INTERVAL_SEC, 60);
+                        if (cachedInterval >= 15 && cachedInterval <= 86400) {
+                            heartbeatIntervalSec = cachedInterval;
+                        }
+                        if (!ok) {
+                            WatchdogJobService.scheduleNetworkRetry(this);
                         }
                     } catch (Exception e) {
                         Log.w(TAG, "Heartbeat loop iteration error: " + e.getMessage());
@@ -173,26 +181,35 @@ public class HeartbeatService extends Service {
         workerThread.start();
     }
 
-    public int sendHeartbeat() {
+    public boolean sendHeartbeat() {
         return executeHeartbeatCycle(this, false);
     }
 
-    public int sendHeartbeat(boolean forceInventory) {
+    public boolean sendHeartbeat(boolean forceInventory) {
         return executeHeartbeatCycle(this, forceInventory);
+    }
+
+    public static boolean wasRecentHeartbeatSuccess(Context context, long windowMs) {
+        if (context == null) return false;
+        SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(context);
+        long lastSuccess = prefs.getLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, 0L);
+        return lastSuccess > 0L && (System.currentTimeMillis() - lastSuccess) <= windowMs;
     }
 
     /**
      * Thread-safe single heartbeat execution shared between HeartbeatService and WatchdogJobService fallback.
-     * Returns the server-configured interval in seconds (or current cached interval).
+     * Returns true if the server responded to the heartbeat request.
      */
-    public static int executeHeartbeatCycle(Context context) {
+    public static boolean executeHeartbeatCycle(Context context) {
         return executeHeartbeatCycle(context, false);
     }
 
-    public static int executeHeartbeatCycle(Context context, boolean forceInventory) {
+    public static boolean executeHeartbeatCycle(Context context, boolean forceInventory) {
         synchronized (HEARTBEAT_LOCK) {
-            SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
-            int currentInterval = prefs.getInt(PREF_HEARTBEAT_INTERVAL_SEC, 60);
+            boolean unlocked = MdmPolicyManager.isUserUnlocked(context);
+            SharedPreferences bootPrefs = MdmPolicyManager.getBootConfigPrefs(context);
+            SharedPreferences dePrefs = MdmPolicyManager.getDeviceProtectedPrefs(context);
+            SharedPreferences cePrefs = unlocked ? context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE) : null;
             boolean effectiveForceInventory = forceInventory;
             synchronized (SYNC_LOCK) {
                 if (forceInventoryPending) {
@@ -203,40 +220,55 @@ public class HeartbeatService extends Service {
                     lastInventorySentMs = 0L;
                 }
             }
-            if (effectiveForceInventory) {
-                prefs.edit().putLong(PREF_LAST_INVENTORY_SENT_MS, 0L).apply();
+            if (effectiveForceInventory && cePrefs != null) {
+                cePrefs.edit().putLong(PREF_LAST_INVENTORY_SENT_MS, 0L).apply();
             }
             try {
-                boolean isEnrolled = prefs.getBoolean("is_enrolled", false);
-                if (!isEnrolled) return currentInterval;
+                boolean isEnrolled = bootPrefs.getBoolean("is_enrolled", false);
+                if (!isEnrolled) return false;
 
-                String baseUrl = prefs.getString("server_url", "").trim();
-                String token = prefs.getString("token", NetworkHelper.DEFAULT_TOKEN).trim();
-                String tag = prefs.getString("asset_tag", "").trim();
-                if (baseUrl.isEmpty() || token.isEmpty() || tag.isEmpty()) return currentInterval;
+                String baseUrl = bootPrefs.getString("server_url", "").trim();
+                String token = bootPrefs.getString("token", NetworkHelper.DEFAULT_TOKEN).trim();
+                String tag = bootPrefs.getString("asset_tag", "").trim();
+                if (baseUrl.isEmpty() || token.isEmpty() || tag.isEmpty()) return false;
 
-                prefs.edit().putLong(PREF_LAST_HEARTBEAT_ATTEMPT_MS, System.currentTimeMillis()).apply();
+                long attemptMs = System.currentTimeMillis();
+                dePrefs.edit().putLong(PREF_LAST_HEARTBEAT_ATTEMPT_MS, attemptMs).apply();
+                if (cePrefs != null) {
+                    cePrefs.edit().putLong(PREF_LAST_HEARTBEAT_ATTEMPT_MS, attemptMs).apply();
+                }
                 RemoteRelayClient.getInstance(context).ensureConnected();
 
-                String previousPoliciesRaw = prefs.getString(MdmPolicyManager.PREF_LAST_POLICIES, "");
-                JSONArray preEvaluations = MdmPolicyManager.buildEvaluations(context);
+                String previousPoliciesRaw = (cePrefs != null) ? cePrefs.getString(MdmPolicyManager.PREF_LAST_POLICIES, "") : "";
+                JSONArray preEvaluations = unlocked ? MdmPolicyManager.buildEvaluations(context) : new JSONArray();
                 JSONObject resp = NetworkHelper.sendHeartbeat(context, baseUrl, token, tag, preEvaluations, false, effectiveForceInventory);
                 if (resp != null) {
                     long nowMs = System.currentTimeMillis();
-                    prefs.edit().putLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, nowMs).apply();
+                    dePrefs.edit().putLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, nowMs).apply();
+                    if (cePrefs != null) {
+                        cePrefs.edit().putLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, nowMs).apply();
+                    }
                     if (effectiveForceInventory || lastInventorySentMs == 0L) {
                         lastInventorySentMs = nowMs;
-                        prefs.edit().putLong(PREF_LAST_INVENTORY_SENT_MS, nowMs).apply();
+                        if (cePrefs != null) {
+                            cePrefs.edit().putLong(PREF_LAST_INVENTORY_SENT_MS, nowMs).apply();
+                        }
                     }
 
                     int srvInterval = resp.optInt("interval", 60);
                     if (srvInterval >= 15 && srvInterval <= 86400) {
-                        currentInterval = srvInterval;
-                        prefs.edit().putInt(PREF_HEARTBEAT_INTERVAL_SEC, srvInterval).apply();
+                        dePrefs.edit().putInt(PREF_HEARTBEAT_INTERVAL_SEC, srvInterval).apply();
+                        if (cePrefs != null) {
+                            cePrefs.edit().putInt(PREF_HEARTBEAT_INTERVAL_SEC, srvInterval).apply();
+                        }
                     }
                     int srvInventoryInterval = resp.optInt("inventory_interval", inventoryIntervalSec);
                     if (srvInventoryInterval >= 15 && srvInventoryInterval <= 86400) {
                         inventoryIntervalSec = srvInventoryInterval;
+                    }
+
+                    if (!unlocked) {
+                        return true;
                     }
 
                     // 1. Handle pending remote actions (e.g. remote_unenroll from web portal)
@@ -246,13 +278,13 @@ public class HeartbeatService extends Service {
                         } catch (Exception ackEx) {
                             Log.w(TAG, "Failed sending remote_unenroll_ack heartbeat: " + ackEx.getMessage());
                         }
-                        return currentInterval;
+                        return true;
                     }
 
                     // 2. Skip re-enforcing MDM policies if device was remotely unenrolled and has no active admin/owner
                     if (MdmPolicyManager.isMdmUnenrolledAndUnprivileged(context)) {
                         Log.d(TAG, "Perangkat dalam status remote_unenroll (aplikasi biasa); melewati penerapan kebijakan MDM.");
-                        return currentInterval;
+                        return true;
                     }
 
                     if (resp.has("policies")) {
@@ -278,11 +310,12 @@ public class HeartbeatService extends Service {
                     if (!serverVer.isEmpty()) {
                         AutoUpdateManager.checkAndTriggerUpdate(context, baseUrl, serverVer, apkUrl);
                     }
+                    return true;
                 }
             } catch (Exception e) {
                 Log.e(TAG, "Error sending heartbeat: " + e.getMessage(), e);
             }
-            return currentInterval;
+            return false;
         }
     }
 
@@ -331,7 +364,7 @@ public class HeartbeatService extends Service {
 
     private void scheduleRestartWatchdog() {
         try {
-            SharedPreferences prefs = getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(getApplicationContext());
             if (!prefs.getBoolean("is_enrolled", false)) {
                 return;
             }
@@ -340,9 +373,9 @@ public class HeartbeatService extends Service {
             WatchdogJobService.schedulePeriodic(getApplicationContext());
             WatchdogJobService.scheduleRestart(getApplicationContext());
 
-            // 2. Non-exact AlarmManager fallback (does not throw SecurityException on targetSdk 35)
+            // 2. Non-exact AlarmManager fallback using explicit internal action (never protected BOOT_COMPLETED)
             Intent restartIntent = new Intent(getApplicationContext(), BootReceiver.class);
-            restartIntent.setAction(Intent.ACTION_BOOT_COMPLETED);
+            restartIntent.setAction(ACTION_WATCHDOG_WAKEUP);
             PendingIntent pIntent = PendingIntent.getBroadcast(
                     getApplicationContext(),
                     1337,

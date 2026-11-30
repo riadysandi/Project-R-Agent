@@ -42,6 +42,10 @@ public class WebAppInterface {
             obj.put("isAdminActive", isDeviceAdminActive());
             obj.put("isOwnerActive", isDeviceOwnerActive());
             obj.put("isLocked", prefs.getBoolean("is_locked", false));
+            obj.put("lastHeartbeatSuccessMs", prefs.getLong(HeartbeatService.PREF_LAST_HEARTBEAT_SUCCESS_MS, 0L));
+            obj.put("lastHeartbeatAttemptMs", prefs.getLong(HeartbeatService.PREF_LAST_HEARTBEAT_ATTEMPT_MS, 0L));
+            obj.put("heartbeatIntervalSec", prefs.getInt(HeartbeatService.PREF_HEARTBEAT_INTERVAL_SEC, 60));
+            obj.put("serviceRunning", HeartbeatService.isServiceRunning());
             obj.put("policyStatus", MdmPolicyManager.getPolicyStatusJson(activity));
 
             return obj.toString();
@@ -94,6 +98,7 @@ public class WebAppInterface {
                             .putString("asset_tag", cleanTag)
                             .apply();
 
+                    MdmPolicyManager.syncBootMirror(activity);
                     WatchdogJobService.schedulePeriodic(activity);
                     HeartbeatService.triggerImmediateSync(activity);
                     callback("onEnrollComplete", true, "Perangkat berhasil didaftarkan ke server Project R!");
@@ -131,6 +136,7 @@ public class WebAppInterface {
                         String regStatus = reg.optString("status", "");
                         if ("success".equalsIgnoreCase(regStatus) || "ok".equalsIgnoreCase(regStatus) || reg.has("device_id")) {
                             prefs.edit().putBoolean("is_enrolled", true).apply();
+                            MdmPolicyManager.syncBootMirror(activity);
                             resp = NetworkHelper.sendHeartbeat(activity, serverUrl, token, tag);
                             status = resp.optString("status", "");
                         }
@@ -187,6 +193,7 @@ public class WebAppInterface {
 
                 if ("success".equalsIgnoreCase(status) || "ok".equalsIgnoreCase(status)) {
                     prefs.edit().putString("asset_tag", cleanTag).apply();
+                    MdmPolicyManager.syncBootMirror(activity);
                     callback("onSaveTagComplete", true, "Nomor Asset berhasil diperbarui di server!");
                 } else {
                     String msg = resp.optString("message", "Gagal memperbarui TAG.");
@@ -196,6 +203,7 @@ public class WebAppInterface {
                 // If offline, save locally
                 SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
                 prefs.edit().putString("asset_tag", newTag.trim()).apply();
+                MdmPolicyManager.syncBootMirror(activity);
                 callback("onSaveTagComplete", true, "TAG disimpan lokal (Offline). Akan disinkronkan saat online.");
             }
         }).start();
@@ -289,6 +297,7 @@ public class WebAppInterface {
                             .putBoolean("is_locked", false)
                             .remove("warning_unlock_password")
                             .apply();
+                    MdmPolicyManager.syncBootMirror(activity);
 
                     // Send unlock broadcast
                     Intent unlockIntent = new Intent("com.projectr.agent.UNLOCK");

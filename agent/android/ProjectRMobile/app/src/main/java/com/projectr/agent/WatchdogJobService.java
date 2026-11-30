@@ -24,19 +24,36 @@ public class WatchdogJobService extends JobService {
     private static final String TAG = "ProjectRWatchdog";
     public static final int PERIODIC_JOB_ID = 1401;
     public static final int RESTART_JOB_ID = 1402;
+    public static final int NETWORK_RETRY_JOB_ID = 1403;
     private static final long PERIODIC_INTERVAL_MS = 15L * 60L * 1000L;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
     public boolean onStartJob(JobParameters params) {
-        SharedPreferences prefs = getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+        SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(this);
         if (!prefs.getBoolean("is_enrolled", false)) {
             return false;
         }
 
+        int jobId = params.getJobId();
         executor.execute(() -> {
+            boolean needsNetworkRetry = false;
             try {
+                if (jobId == NETWORK_RETRY_JOB_ID) {
+                    Log.i(TAG, "Watchdog network-retry job aktif; menjalankan sinkronisasi...");
+                    tryStartHeartbeatService(this);
+                    if (HeartbeatService.isServiceRunning()) {
+                        HeartbeatService.wakeWorker(false);
+                        if (!HeartbeatService.wasRecentHeartbeatSuccess(this, 10_000L)) {
+                            needsNetworkRetry = !HeartbeatService.executeHeartbeatCycle(this);
+                        }
+                    } else {
+                        needsNetworkRetry = !HeartbeatService.executeHeartbeatCycle(this);
+                    }
+                    return;
+                }
+
                 boolean serviceHealthy = isHeartbeatHealthy(prefs);
                 if (serviceHealthy) {
                     Log.d(TAG, "Watchdog check: HeartbeatService sehat.");
@@ -47,12 +64,20 @@ public class WatchdogJobService extends JobService {
                 boolean startedService = tryStartHeartbeatService(this);
                 if (!startedService || !HeartbeatService.isServiceRunning()) {
                     Log.i(TAG, "Menjalankan fallback sinkronisasi heartbeat langsung dari WatchdogJobService.");
-                    HeartbeatService.executeHeartbeatCycle(this);
+                    if (!HeartbeatService.executeHeartbeatCycle(this)) {
+                        needsNetworkRetry = true;
+                    }
+                } else if (!HeartbeatService.wasRecentHeartbeatSuccess(this, 30_000L)) {
+                    HeartbeatService.wakeWorker(false);
                 }
             } catch (Exception e) {
                 Log.e(TAG, "WatchdogJobService error: " + e.getMessage(), e);
+                needsNetworkRetry = true;
             } finally {
                 jobFinished(params, false);
+                if (needsNetworkRetry) {
+                    scheduleNetworkRetry(this);
+                }
             }
         });
         return true;
@@ -107,7 +132,7 @@ public class WatchdogJobService extends JobService {
     public static void schedulePeriodic(Context context) {
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         try {
-            SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(context);
             if (!prefs.getBoolean("is_enrolled", false)) {
                 return;
             }
@@ -142,7 +167,7 @@ public class WatchdogJobService extends JobService {
     public static void scheduleRestart(Context context) {
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         try {
-            SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(context);
             if (!prefs.getBoolean("is_enrolled", false)) {
                 return;
             }
@@ -161,6 +186,39 @@ public class WatchdogJobService extends JobService {
             Log.i(TAG, "Watchdog one-shot restart job scheduled (result=" + res + ")");
         } catch (Exception e) {
             Log.w(TAG, "scheduleRestart failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Schedules a network-gated job that fires as soon as any network connection is available
+     * (used after boot/restart when Wi-Fi/cellular is not ready yet or heartbeat failed).
+     */
+    public static void scheduleNetworkRetry(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
+        try {
+            SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(context);
+            if (!prefs.getBoolean("is_enrolled", false)) {
+                return;
+            }
+
+            JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler == null) return;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && scheduler.getPendingJob(NETWORK_RETRY_JOB_ID) != null) {
+                return;
+            }
+
+            ComponentName component = new ComponentName(context, WatchdogJobService.class);
+            JobInfo jobInfo = new JobInfo.Builder(NETWORK_RETRY_JOB_ID, component)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setMinimumLatency(2_000L)
+                    .setPersisted(true)
+                    .build();
+
+            int res = scheduler.schedule(jobInfo);
+            Log.i(TAG, "Watchdog network-retry job scheduled (result=" + res + ")");
+        } catch (Exception e) {
+            Log.w(TAG, "scheduleNetworkRetry failed: " + e.getMessage());
         }
     }
 }

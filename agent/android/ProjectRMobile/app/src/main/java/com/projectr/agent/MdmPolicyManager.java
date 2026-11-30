@@ -24,11 +24,13 @@ import org.json.JSONObject;
 public class MdmPolicyManager {
     private static final String TAG = "ProjectRMDM";
     public static final String PREFS_NAME = "project_r_prefs";
+    public static final String BOOT_PREFS_NAME = "project_r_boot_prefs";
     public static final String PREF_LAST_POLICIES = "last_policies_json";
     public static final String PREF_LAST_EVALUATIONS = "last_policy_evaluations";
     public static final String PREF_LAST_POLICY_STATUS = "last_policy_status";
     public static final String PREF_MDM_UNENROLLED = "mdm_unenrolled";
     public static final String PREF_MDM_UNENROLL_IN_PROGRESS = "mdm_unenroll_in_progress";
+    public static final String PREF_OTA_RESTORE_RESTRICTIONS = "ota_restore_restrictions";
     public static final String ACTION_POLICY_UPDATED = "com.projectr.agent.POLICY_UPDATED";
 
     private static final String[] FILE_MANAGER_PACKAGES = new String[] {
@@ -39,6 +41,103 @@ public class MdmPolicyManager {
     };
 
     private MdmPolicyManager() {}
+
+    public static boolean isUserUnlocked(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true;
+        try {
+            UserManager um = (UserManager) context.getSystemService(Context.USER_SERVICE);
+            return um == null || um.isUserUnlocked();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static SharedPreferences getDeviceProtectedPrefs(Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Context deContext = context.isDeviceProtectedStorage()
+                    ? context
+                    : context.createDeviceProtectedStorageContext();
+            return deContext.getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE);
+        }
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Returns Credential-Encrypted prefs when the user is unlocked, or Device-Protected
+     * boot mirror prefs during Direct Boot before lock-screen unlock.
+     */
+    public static SharedPreferences getBootConfigPrefs(Context context) {
+        if (isUserUnlocked(context)) {
+            return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        }
+        return getDeviceProtectedPrefs(context);
+    }
+
+    /**
+     * Mirrors essential boot/enrollment/lock configuration into Device-Protected Storage
+     * so Direct Boot receivers and background services can read them before screen unlock.
+     */
+    public static void syncBootMirror(Context context) {
+        if (context == null || !isUserUnlocked(context)) return;
+        try {
+            SharedPreferences ce = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences de = getDeviceProtectedPrefs(context);
+            de.edit()
+                    .putBoolean("is_enrolled", ce.getBoolean("is_enrolled", false))
+                    .putBoolean("is_locked", ce.getBoolean("is_locked", false))
+                    .putBoolean(PREF_MDM_UNENROLLED, ce.getBoolean(PREF_MDM_UNENROLLED, false))
+                    .putString("server_url", ce.getString("server_url", ""))
+                    .putString("token", ce.getString("token", ""))
+                    .putString("asset_tag", ce.getString("asset_tag", ""))
+                    .putInt("heartbeat_interval_sec", ce.getInt("heartbeat_interval_sec", 60))
+                    .putLong("last_heartbeat_attempt_ms", ce.getLong("last_heartbeat_attempt_ms", 0L))
+                    .putLong("last_heartbeat_success_ms", ce.getLong("last_heartbeat_success_ms", 0L))
+                    .apply();
+        } catch (Exception e) {
+            Log.w(TAG, "Failed syncing boot mirror prefs: " + e.getMessage());
+        }
+    }
+
+    public static void prepareForSelfOta(Context context) {
+        if (context == null || !isUserUnlocked(context)) return;
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName adminComponent = new ComponentName(context, ProjectRDeviceAdminReceiver.class);
+            if (dpm == null || !isDeviceOwner(dpm, context.getPackageName())) return;
+
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_OTA_RESTORE_RESTRICTIONS, true)
+                    .apply();
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                try { dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_APPS); } catch (Exception ignored) {}
+                try { dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES); } catch (Exception ignored) {}
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try { dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY); } catch (Exception ignored) {}
+            }
+            Log.i(TAG, "Temporarily cleared install restrictions for Device Owner self-OTA.");
+        } catch (Exception e) {
+            Log.w(TAG, "prepareForSelfOta failed: " + e.getMessage());
+        }
+    }
+
+    public static void restoreOtaRestrictionsIfPending(Context context) {
+        if (context == null || !isUserUnlocked(context)) return;
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(PREF_OTA_RESTORE_RESTRICTIONS, false)) {
+                return;
+            }
+            prefs.edit().putBoolean(PREF_OTA_RESTORE_RESTRICTIONS, false).apply();
+            applyCachedPolicies(context);
+            Log.i(TAG, "Restored MDM install restrictions after self-OTA.");
+        } catch (Exception e) {
+            Log.w(TAG, "restoreOtaRestrictionsIfPending failed: " + e.getMessage());
+        }
+    }
 
     public static boolean isAdminActive(DevicePolicyManager dpm, ComponentName admin) {
         if (dpm == null || admin == null) return false;
@@ -197,6 +296,7 @@ public class MdmPolicyManager {
                 .putBoolean(PREF_MDM_UNENROLLED, success)
                 .putBoolean(PREF_MDM_UNENROLL_IN_PROGRESS, !success)
                 .apply();
+        syncBootMirror(context);
 
         // 6. Beritahu MainActivity / WebView untuk melepas layar kunci dan memperbarui status UI
         try {
@@ -482,6 +582,7 @@ public class MdmPolicyManager {
                         .putBoolean("is_locked", true)
                         .putString("warning_unlock_password", unlockPwd)
                         .apply();
+                syncBootMirror(context);
 
                 if (dpm != null && isDeviceOwner) {
                     String[] lockPackages = new String[]{
@@ -532,6 +633,7 @@ public class MdmPolicyManager {
                         .putBoolean("is_locked", false)
                         .remove("warning_unlock_password")
                         .apply();
+                syncBootMirror(context);
                 Intent unlockIntent = new Intent("com.projectr.agent.UNLOCK");
                 unlockIntent.setPackage(context.getPackageName());
                 context.sendBroadcast(unlockIntent);

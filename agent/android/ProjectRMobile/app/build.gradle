@@ -10,8 +10,8 @@ android {
         applicationId "com.projectr.agent"
         minSdk 24
         targetSdk 35
-        versionCode 15
-        versionName "2.4.8"
+        versionCode 16
+        versionName "2.4.9"
     }
 
     buildTypes {

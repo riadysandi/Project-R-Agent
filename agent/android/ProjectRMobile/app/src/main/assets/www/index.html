@@ -71,11 +71,11 @@
         </div>
       </div>
       
-      <!-- Right Controls: Ping & Settings -->
+      <!-- Right Controls: Status & Settings -->
       <div class="flex items-center space-x-2">
         <div id="status-pill" class="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700/60">
-          <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span id="status-pill-text" class="font-mono text-[10px] font-semibold text-emerald-300">MS-HQ : 24ms</span>
+          <span id="status-pill-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+          <span id="status-pill-text" class="font-mono text-[10px] font-semibold text-amber-300">PR-AGENT : MENUNGGU</span>
         </div>
         <button onclick="openSettings()" title="Pengaturan Server" class="w-8 h-8 rounded-lg bg-slate-800/80 border border-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-all">
           <span class="material-symbols-outlined text-[18px]">settings</span>
@@ -111,11 +111,10 @@
       <!-- Telemetry Heartbeat Capsule -->
       <div class="inline-flex items-center space-x-2 mt-3 px-3.5 py-1.5 rounded-full bg-slate-800/80 border border-slate-700">
         <span class="relative flex h-2 w-2" id="hero-heartbeat-dot">
-          <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-          <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+          <span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
         </span>
-        <span id="hero-heartbeat-text" class="font-mono text-[10px] font-semibold text-emerald-300">
-          Heartbeat 60 detik (Online)
+        <span id="hero-heartbeat-text" class="font-mono text-[10px] font-semibold text-amber-300">
+          Menunggu Sinkronisasi...
         </span>
       </div>
     </section>
@@ -470,7 +469,7 @@
 
           // Header
           if (cfg.model) {
-            document.getElementById('header-device-info').textContent = cfg.model + " - v" + (cfg.version || "2.4.8");
+            document.getElementById('header-device-info').textContent = cfg.model + " - v" + (cfg.version || "2.4.9");
             document.getElementById('display-device-model').textContent = cfg.model;
           }
           if (cfg.androidVersion) {
@@ -502,29 +501,91 @@
             setLockdownMode(true);
           }
 
-          // Dynamic Badge & Status
+          // Dynamic Badge & Real Telemetry Status
           const badgeEnrolled = document.getElementById('badge-enrolled');
           const heroTitle = document.getElementById('hero-title');
           const heroDesc = document.getElementById('hero-desc');
           const heroHeartbeat = document.getElementById('hero-heartbeat-text');
+          const heroHeartbeatDot = document.getElementById('hero-heartbeat-dot');
+          const statusPillDot = document.getElementById('status-pill-dot');
+          const statusPillText = document.getElementById('status-pill-text');
+
+          const intervalSec = Math.max(15, Number(cfg.heartbeatIntervalSec) || 60);
+          const lastSuccessMs = Number(cfg.lastHeartbeatSuccessMs) || 0;
+          const staleWindowMs = Math.max(180, intervalSec * 2.5) * 1000;
+          const isOnline = lastSuccessMs > 0 && (Date.now() - lastSuccessMs) <= staleWindowMs;
 
           if (cfg.isEnrolled && cfg.assetTag) {
             if (badgeEnrolled) {
               badgeEnrolled.textContent = "REGISTERED";
               badgeEnrolled.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800";
             }
-            if (heroTitle) heroTitle.textContent = "PERANGKAT TERLINDUNGI";
-            if (heroDesc) heroDesc.textContent = "Detak jantung aktif terhubung ke server endpoint SecOps.";
-            if (heroHeartbeat) heroHeartbeat.textContent = "Heartbeat 60 detik (Online)";
+            if (isOnline) {
+              if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
+              if (statusPillText) {
+                statusPillText.textContent = "PR-AGENT : ONLINE";
+                statusPillText.className = "font-mono text-[10px] font-semibold text-emerald-300";
+              }
+              if (heroTitle) heroTitle.textContent = "PERANGKAT TERLINDUNGI";
+              if (heroDesc) heroDesc.textContent = "Detak jantung aktif terhubung ke server endpoint SecOps.";
+              if (heroHeartbeatDot) {
+                heroHeartbeatDot.innerHTML = '<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>';
+              }
+              if (heroHeartbeat) {
+                heroHeartbeat.textContent = "Heartbeat " + intervalSec + " detik (Aktif)";
+                heroHeartbeat.className = "font-mono text-[10px] font-semibold text-emerald-300";
+              }
+            } else if (lastSuccessMs === 0) {
+              if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-amber-400";
+              if (statusPillText) {
+                statusPillText.textContent = "PR-AGENT : MENUNGGU";
+                statusPillText.className = "font-mono text-[10px] font-semibold text-amber-300";
+              }
+              if (heroTitle) heroTitle.textContent = "MENUNGGU SINKRONISASI";
+              if (heroDesc) heroDesc.textContent = "Perangkat terdaftar; menunggu konfirmasi heartbeat pertama dari server.";
+              if (heroHeartbeatDot) {
+                heroHeartbeatDot.innerHTML = '<span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>';
+              }
+              if (heroHeartbeat) {
+                heroHeartbeat.textContent = "Menunggu Sinkronisasi...";
+                heroHeartbeat.className = "font-mono text-[10px] font-semibold text-amber-300";
+              }
+            } else {
+              if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-red-400";
+              if (statusPillText) {
+                statusPillText.textContent = "PR-AGENT : OFFLINE";
+                statusPillText.className = "font-mono text-[10px] font-semibold text-red-300";
+              }
+              if (heroTitle) heroTitle.textContent = "SINKRONISASI TERTUNDA";
+              if (heroDesc) heroDesc.textContent = "Belum menerima balasan server dalam batas waktu interval heartbeat.";
+              if (heroHeartbeatDot) {
+                heroHeartbeatDot.innerHTML = '<span class="relative inline-flex rounded-full h-2 w-2 bg-red-400"></span>';
+              }
+              if (heroHeartbeat) {
+                heroHeartbeat.textContent = "Sinkronisasi Tertunda";
+                heroHeartbeat.className = "font-mono text-[10px] font-semibold text-red-300";
+              }
+            }
             closeSettings();
           } else {
+            if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-slate-400";
+            if (statusPillText) {
+              statusPillText.textContent = "PR-AGENT : OFFLINE";
+              statusPillText.className = "font-mono text-[10px] font-semibold text-slate-300";
+            }
             if (badgeEnrolled) {
               badgeEnrolled.textContent = "BELUM TERDAFTAR";
               badgeEnrolled.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800";
             }
             if (heroTitle) heroTitle.textContent = "BELUM TERHUBUNG";
             if (heroDesc) heroDesc.textContent = "Perangkat belum terdaftar. Masukkan URL dan Nomor Asset di Pengaturan.";
-            if (heroHeartbeat) heroHeartbeat.textContent = "Offline (Menunggu Pendaftaran)";
+            if (heroHeartbeatDot) {
+              heroHeartbeatDot.innerHTML = '<span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>';
+            }
+            if (heroHeartbeat) {
+              heroHeartbeat.textContent = "Offline (Menunggu Pendaftaran)";
+              heroHeartbeat.className = "font-mono text-[10px] font-semibold text-amber-300";
+            }
             openSettings();
           }
         } catch (e) {}

@@ -29,11 +29,13 @@ public class PackageInstallerStatusReceiver extends BroadcastReceiver {
 
             case PackageInstaller.STATUS_SUCCESS:
                 Log.i(TAG, "OTA Auto-update berhasil dipasang secara senyap oleh Device Owner!");
+                MdmPolicyManager.restoreOtaRestrictionsIfPending(context);
                 AutoUpdateManager.setUpdating(false);
                 break;
 
             default:
                 Log.e(TAG, "OTA Auto-update gagal. Status: " + status + ", pesan: " + message);
+                MdmPolicyManager.restoreOtaRestrictionsIfPending(context);
                 AutoUpdateManager.setUpdating(false);
                 break;
         }

@@ -18,11 +18,20 @@ public class BootReceiver extends BroadcastReceiver {
 
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
                 || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_USER_UNLOCKED.equals(action)
                 || "android.intent.action.QUICKBOOT_POWERON".equals(action)
                 || "com.htc.intent.action.QUICKBOOT_POWERON".equals(action)
-                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || HeartbeatService.ACTION_WATCHDOG_WAKEUP.equals(action)) {
 
-            SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+            if (MdmPolicyManager.isUserUnlocked(context)) {
+                MdmPolicyManager.syncBootMirror(context);
+                if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                    MdmPolicyManager.restoreOtaRestrictionsIfPending(context);
+                }
+            }
+
+            SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(context);
             boolean isEnrolled = prefs.getBoolean("is_enrolled", false);
 
             Log.i(TAG, "Perangkat booting/update selesai. Status terdaftar: " + isEnrolled);
@@ -32,15 +41,22 @@ public class BootReceiver extends BroadcastReceiver {
                 boolean started = WatchdogJobService.tryStartHeartbeatService(context);
                 if (started) {
                     Log.i(TAG, "HeartbeatService berhasil dinyalakan otomatis setelah boot/update.");
+                    if ((Intent.ACTION_BOOT_COMPLETED.equals(action)
+                            || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+                            || Intent.ACTION_USER_UNLOCKED.equals(action))
+                            && !HeartbeatService.wasRecentHeartbeatSuccess(context, 30_000L)) {
+                        WatchdogJobService.scheduleNetworkRetry(context);
+                    }
                 } else {
-                    Log.w(TAG, "Start foreground service ditolak OS; menjadwalkan WatchdogJobService restart fallback.");
+                    Log.w(TAG, "Start foreground service ditolak OS; menjadwalkan WatchdogJobService restart & network retry.");
                     WatchdogJobService.scheduleRestart(context);
+                    WatchdogJobService.scheduleNetworkRetry(context);
                 }
             }
 
             // Jika status sedang dikunci saat HP dihidupkan ulang, seketika buka layar kunci Kiosk
             boolean isLocked = prefs.getBoolean("is_locked", false);
-            if (isLocked) {
+            if (isLocked && MdmPolicyManager.isUserUnlocked(context)) {
                 try {
                     Intent lockIntent = new Intent(context, MainActivity.class);
                     lockIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);

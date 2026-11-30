@@ -240,8 +240,14 @@ public class AutoUpdateManager {
             }
             PendingIntent pendingIntent = PendingIntent.getBroadcast(context, sessionId, statusIntent, flags);
 
-            session.commit(pendingIntent.getIntentSender());
-            session.close();
+            MdmPolicyManager.prepareForSelfOta(context);
+            try {
+                session.commit(pendingIntent.getIntentSender());
+                session.close();
+            } catch (Exception commitEx) {
+                MdmPolicyManager.restoreOtaRestrictionsIfPending(context);
+                throw commitEx;
+            }
             Log.i(TAG, "Session instalasi commit berhasil dikirim. Android OS sedang memasang pembaruan di latar belakang...");
         } catch (Exception e) {
             try { session.abandon(); } catch (Exception ignored) {}

@@ -174,7 +174,7 @@ public class RemoteRelayClient {
     }
 
     public void ensureConnected() {
-        SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+        SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(appContext);
         boolean isEnrolled = prefs.getBoolean("is_enrolled", false);
         String serverUrl = prefs.getString("server_url", "").trim();
         String token = prefs.getString("token", "").trim();
@@ -242,7 +242,7 @@ public class RemoteRelayClient {
 
         Log.i(TAG, "Dialing Go remote relay: " + url.replaceAll("token=[^&]+", "token=***"));
         Request.Builder reqBuilder = new Request.Builder().url(url);
-        SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+        SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(appContext);
         String agentToken = prefs.getString("token", "");
         if (agentToken != null && !agentToken.trim().isEmpty()) {
             reqBuilder.header("X-Agent-Token", agentToken.trim());

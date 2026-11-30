@@ -119,6 +119,7 @@ public class MainActivity extends AppCompatActivity {
         LocationHelper.ensureLocationUpdates(this);
 
         // Schedule persistent JobScheduler watchdog & start Background Heartbeat Service
+        MdmPolicyManager.syncBootMirror(this);
         if (prefs.getBoolean("is_enrolled", false)) {
             WatchdogJobService.schedulePeriodic(this);
             maybeRequestBatteryOptimizationExemption(prefs);
@@ -155,6 +156,7 @@ public class MainActivity extends AppCompatActivity {
             }
             if (changed) {
                 editor.apply();
+                MdmPolicyManager.syncBootMirror(this);
                 if (prefs.getBoolean("is_enrolled", false)) {
                     WatchdogJobService.schedulePeriodic(this);
                     HeartbeatService.triggerImmediateSync(this);
