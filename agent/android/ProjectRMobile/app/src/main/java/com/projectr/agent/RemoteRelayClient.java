@@ -24,6 +24,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,9 +53,14 @@ public class RemoteRelayClient {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object lock = new Object();
 
+    private static final long RECONNECT_BASE_DELAY_MS = 3000L;
+    private static final long RECONNECT_MAX_DELAY_MS = 60000L;
+    private static final int RECONNECT_JITTER_MS = 5000;
+
     private WebSocket webSocket;
     private boolean started = false;
     private boolean reconnecting = false;
+    private int reconnectAttempt = 0;
     private String currentWsUrl = "";
 
     private final AtomicBoolean consentApproved = new AtomicBoolean(false);
@@ -185,6 +191,7 @@ public class RemoteRelayClient {
                 return;
             }
             started = true;
+            reconnectAttempt = 0;
             currentWsUrl = wsUrl;
             connectInternal();
         }
@@ -193,6 +200,8 @@ public class RemoteRelayClient {
     public void disconnect() {
         synchronized (lock) {
             started = false;
+            reconnecting = false;
+            reconnectAttempt = 0;
             currentWsUrl = "";
             if (webSocket != null) {
                 try { webSocket.close(1000, "Client shutdown"); } catch (Exception ignored) {}
@@ -242,6 +251,10 @@ public class RemoteRelayClient {
         WebSocket ws = httpClient.newWebSocket(req, new WebSocketListener() {
             @Override
             public void onOpen(WebSocket ws, Response response) {
+                synchronized (lock) {
+                    reconnectAttempt = 0;
+                    reconnecting = false;
+                }
                 Log.i(TAG, "Connected to Project R Go Remote Relay.");
                 sendInit();
             }
@@ -254,18 +267,18 @@ public class RemoteRelayClient {
             @Override
             public void onClosing(WebSocket ws, int code, String reason) {
                 ws.close(1000, null);
-                scheduleReconnect();
+                scheduleReconnect(ws);
             }
 
             @Override
             public void onClosed(WebSocket ws, int code, String reason) {
-                scheduleReconnect();
+                scheduleReconnect(ws);
             }
 
             @Override
             public void onFailure(WebSocket ws, Throwable t, Response response) {
                 Log.w(TAG, "Relay connection failed: " + (t != null ? t.getMessage() : "unknown"));
-                scheduleReconnect();
+                scheduleReconnect(ws);
             }
         });
 
@@ -274,19 +287,29 @@ public class RemoteRelayClient {
         }
     }
 
-    private void scheduleReconnect() {
+    private void scheduleReconnect(WebSocket closedWs) {
+        int attempt;
         synchronized (lock) {
+            if (webSocket != null && closedWs != null && webSocket != closedWs) {
+                return;
+            }
             if (!started || reconnecting) return;
             reconnecting = true;
             webSocket = null;
+            attempt = reconnectAttempt++;
         }
+        long expDelay = RECONNECT_BASE_DELAY_MS * (1L << Math.min(attempt, 5));
+        long baseDelay = Math.min(expDelay, RECONNECT_MAX_DELAY_MS);
+        long jitter = ThreadLocalRandom.current().nextInt(RECONNECT_JITTER_MS + 1);
+        long delayMs = baseDelay + jitter;
+        Log.d(TAG, "Scheduling relay reconnect in " + delayMs + "ms (attempt=" + (attempt + 1) + ")");
         mainHandler.postDelayed(() -> {
             synchronized (lock) {
                 reconnecting = false;
                 if (!started) return;
             }
             connectInternal();
-        }, 5000L);
+        }, delayMs);
     }
 
     private void sendInit() {
@@ -402,6 +425,15 @@ public class RemoteRelayClient {
             JSONObject payload = env.optJSONObject("payload");
 
             switch (type) {
+                case "sync_now": {
+                    JSONObject p = payload != null ? payload : env;
+                    String reason = p.optString("reason", "push");
+                    boolean forceInventory = p.optBoolean("force_inventory", false);
+                    Log.i(TAG, "WS sync_now received (reason=" + reason + ", force_inventory=" + forceInventory + ")");
+                    HeartbeatService.triggerImmediateSync(appContext, reason, forceInventory);
+                    break;
+                }
+
                 case "frame_ack":
                     waitingAck.set(false);
                     break;

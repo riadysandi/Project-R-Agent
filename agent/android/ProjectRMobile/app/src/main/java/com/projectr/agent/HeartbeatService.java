@@ -23,18 +23,26 @@ public class HeartbeatService extends Service {
     private static final String TAG = "ProjectRHeartbeat";
     private static final String CHANNEL_ID = "project_r_guardian_silent_v2";
     public static final String ACTION_SYNC_NOW = "com.projectr.agent.ACTION_SYNC_NOW";
+    public static final String EXTRA_SYNC_REASON = "sync_reason";
+    public static final String EXTRA_FORCE_INVENTORY = "force_inventory";
     public static final String PREF_LAST_HEARTBEAT_ATTEMPT_MS = "last_heartbeat_attempt_ms";
     public static final String PREF_LAST_HEARTBEAT_SUCCESS_MS = "last_heartbeat_success_ms";
     public static final String PREF_HEARTBEAT_INTERVAL_SEC = "heartbeat_interval_sec";
+    public static final String PREF_LAST_INVENTORY_SENT_MS = "last_inventory_sent_ms";
 
     private static volatile boolean serviceRunning = false;
+    private static volatile boolean workerLoopActive = false;
     private static final Object HEARTBEAT_LOCK = new Object();
+    private static final Object SYNC_LOCK = new Object();
+    private static volatile boolean immediateSyncPending = false;
+    private static volatile boolean forceInventoryPending = false;
+    private static volatile long lastInventorySentMs = 0L;
 
-    private boolean isRunning = false;
+    private volatile boolean isRunning = false;
     private Thread workerThread;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private volatile int heartbeatIntervalSec = 60;
-    private volatile int inventoryIntervalSec = 3600;
+    private static volatile int inventoryIntervalSec = 3600;
 
     public static boolean isServiceRunning() {
         return serviceRunning;
@@ -64,21 +72,47 @@ public class HeartbeatService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         serviceRunning = true;
         RemoteRelayClient.getInstance(this).ensureConnected();
+        boolean isSyncNowIntent = intent != null && ACTION_SYNC_NOW.equals(intent.getAction());
+        boolean forceInv = isSyncNowIntent && intent.getBooleanExtra(EXTRA_FORCE_INVENTORY, false);
         if (!isRunning) {
             isRunning = true;
+            if (forceInv) {
+                wakeWorker(true);
+            }
             startHeartbeatLoop();
-        }
-        if (intent != null && ACTION_SYNC_NOW.equals(intent.getAction())) {
-            syncExecutor.execute(this::sendHeartbeat);
+        } else if (isSyncNowIntent) {
+            wakeWorker(forceInv);
         }
         return START_STICKY;
     }
 
+    public static void wakeWorker(boolean forceInventory) {
+        synchronized (SYNC_LOCK) {
+            if (forceInventory) {
+                forceInventoryPending = true;
+                lastInventorySentMs = 0L;
+            }
+            immediateSyncPending = true;
+            SYNC_LOCK.notifyAll();
+        }
+    }
+
     public static void triggerImmediateSync(Context context) {
+        triggerImmediateSync(context, "manual", false);
+    }
+
+    public static void triggerImmediateSync(Context context, String reason, boolean forceInventory) {
         if (context == null) return;
+        wakeWorker(forceInventory);
+        if (serviceRunning && workerLoopActive) {
+            Log.i(TAG, "Woke HeartbeatService worker directly (reason=" + reason + ", forceInventory=" + forceInventory + ")");
+            return;
+        }
         try {
             Intent intent = new Intent(context, HeartbeatService.class);
             intent.setAction(ACTION_SYNC_NOW);
+            intent.putExtra(EXTRA_SYNC_REASON, reason != null ? reason : "push");
+            intent.putExtra(EXTRA_FORCE_INVENTORY, forceInventory);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
             } else {
@@ -91,27 +125,60 @@ public class HeartbeatService extends Service {
     }
 
     private void startHeartbeatLoop() {
+        workerLoopActive = true;
         workerThread = new Thread(() -> {
-            while (isRunning) {
-                try {
-                    int nextInterval = sendHeartbeat();
-                    if (nextInterval >= 15 && nextInterval <= 600) {
-                        heartbeatIntervalSec = nextInterval;
+            try {
+                while (isRunning) {
+                    boolean forceInv;
+                    synchronized (SYNC_LOCK) {
+                        immediateSyncPending = false;
+                        forceInv = forceInventoryPending;
+                        forceInventoryPending = false;
                     }
+
+                    try {
+                        int nextInterval = sendHeartbeat(forceInv);
+                        if (nextInterval >= 15 && nextInterval <= 86400) {
+                            heartbeatIntervalSec = nextInterval;
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "Heartbeat loop iteration error: " + e.getMessage());
+                    }
+
                     long sleepMs = Math.max(15, heartbeatIntervalSec) * 1000L;
-                    Thread.sleep(sleepMs);
-                } catch (InterruptedException e) {
-                    break;
-                } catch (Exception e) {
-                    Log.w(TAG, "Heartbeat loop iteration error: " + e.getMessage());
+                    synchronized (SYNC_LOCK) {
+                        if (!isRunning) {
+                            break;
+                        }
+                        if (immediateSyncPending) {
+                            // Debounce rapid burst sync_now signals while previous cycle was in flight
+                            try {
+                                SYNC_LOCK.wait(150L);
+                            } catch (InterruptedException e) {
+                                break;
+                            }
+                            continue;
+                        }
+                        try {
+                            SYNC_LOCK.wait(sleepMs);
+                        } catch (InterruptedException e) {
+                            break;
+                        }
+                    }
                 }
+            } finally {
+                workerLoopActive = false;
             }
-        });
+        }, "HeartbeatWorker");
         workerThread.start();
     }
 
     public int sendHeartbeat() {
-        return executeHeartbeatCycle(this);
+        return executeHeartbeatCycle(this, false);
+    }
+
+    public int sendHeartbeat(boolean forceInventory) {
+        return executeHeartbeatCycle(this, forceInventory);
     }
 
     /**
@@ -119,9 +186,26 @@ public class HeartbeatService extends Service {
      * Returns the server-configured interval in seconds (or current cached interval).
      */
     public static int executeHeartbeatCycle(Context context) {
+        return executeHeartbeatCycle(context, false);
+    }
+
+    public static int executeHeartbeatCycle(Context context, boolean forceInventory) {
         synchronized (HEARTBEAT_LOCK) {
             SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
             int currentInterval = prefs.getInt(PREF_HEARTBEAT_INTERVAL_SEC, 60);
+            boolean effectiveForceInventory = forceInventory;
+            synchronized (SYNC_LOCK) {
+                if (forceInventoryPending) {
+                    effectiveForceInventory = true;
+                    forceInventoryPending = false;
+                }
+                if (effectiveForceInventory) {
+                    lastInventorySentMs = 0L;
+                }
+            }
+            if (effectiveForceInventory) {
+                prefs.edit().putLong(PREF_LAST_INVENTORY_SENT_MS, 0L).apply();
+            }
             try {
                 boolean isEnrolled = prefs.getBoolean("is_enrolled", false);
                 if (!isEnrolled) return currentInterval;
@@ -136,14 +220,23 @@ public class HeartbeatService extends Service {
 
                 String previousPoliciesRaw = prefs.getString(MdmPolicyManager.PREF_LAST_POLICIES, "");
                 JSONArray preEvaluations = MdmPolicyManager.buildEvaluations(context);
-                JSONObject resp = NetworkHelper.sendHeartbeat(context, baseUrl, token, tag, preEvaluations);
+                JSONObject resp = NetworkHelper.sendHeartbeat(context, baseUrl, token, tag, preEvaluations, false, effectiveForceInventory);
                 if (resp != null) {
-                    prefs.edit().putLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, System.currentTimeMillis()).apply();
+                    long nowMs = System.currentTimeMillis();
+                    prefs.edit().putLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, nowMs).apply();
+                    if (effectiveForceInventory || lastInventorySentMs == 0L) {
+                        lastInventorySentMs = nowMs;
+                        prefs.edit().putLong(PREF_LAST_INVENTORY_SENT_MS, nowMs).apply();
+                    }
 
                     int srvInterval = resp.optInt("interval", 60);
-                    if (srvInterval >= 15 && srvInterval <= 600) {
+                    if (srvInterval >= 15 && srvInterval <= 86400) {
                         currentInterval = srvInterval;
                         prefs.edit().putInt(PREF_HEARTBEAT_INTERVAL_SEC, srvInterval).apply();
+                    }
+                    int srvInventoryInterval = resp.optInt("inventory_interval", inventoryIntervalSec);
+                    if (srvInventoryInterval >= 15 && srvInventoryInterval <= 86400) {
+                        inventoryIntervalSec = srvInventoryInterval;
                     }
 
                     // 1. Handle pending remote actions (e.g. remote_unenroll from web portal)
@@ -223,7 +316,11 @@ public class HeartbeatService extends Service {
     public void onDestroy() {
         serviceRunning = false;
         isRunning = false;
+        workerLoopActive = false;
         RemoteRelayClient.getInstance(this).disconnect();
+        synchronized (SYNC_LOCK) {
+            SYNC_LOCK.notifyAll();
+        }
         if (workerThread != null) {
             workerThread.interrupt();
         }

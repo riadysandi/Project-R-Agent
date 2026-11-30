@@ -15,11 +15,16 @@ namespace ProjectR.Agent.Service
     {
         public const string ServiceNameConst = "ProjectRAgent";
         public const string ServiceDisplayName = "Project R Asset & Security Agent";
-        public const string ServiceDescription = "Provides autonomous asset inventory, 60s telemetry heartbeat, and GPO policy enforcement for Project R.";
+        public const string ServiceDescription = "Provides autonomous asset inventory, dynamic telemetry heartbeat, real-time WebSocket push sync, and GPO policy enforcement for Project R.";
 
         private System.Timers.Timer _timer;
         private DateTime _lastFullInventory = DateTime.MinValue;
+        private readonly object _cycleLock = new object();
         private bool _isBusy = false;
+        private bool _pendingSync = false;
+        private bool _pendingForceInventory = false;
+        private MdmPushClient _pushClient;
+        private System.Threading.Timer _pushDebounceTimer;
         private static Mutex _daemonMutex;
         private static PolicyData _lastPolicies;
         private static string _cachedDeviceId = "";
@@ -59,13 +64,16 @@ namespace ProjectR.Agent.Service
 
             Log("Project R Agent Service starting...");
 
+            // Start real-time WebSocket MDM push client (falls back to HTTP polling on legacy Windows)
+            _pushClient = new MdmPushClient(Log, OnPushSyncRequested);
+
             // Run initial sync in background thread
             ThreadPool.QueueUserWorkItem(delegate
             {
                 RunCycle(true);
             });
 
-            // Start 60-second periodic timer (1 minute heartbeat)
+            // Start 60-second periodic timer (adjusted dynamically from server heartbeat interval)
             _timer = new System.Timers.Timer(60000);
             _timer.Elapsed += delegate
             {
@@ -88,7 +96,7 @@ namespace ProjectR.Agent.Service
             }
             StartActiveProtectionWatcher();
 
-            Log("Project R Agent Service started successfully. Heartbeat active (60s), full inventory every 1 hour.");
+            Log("Project R Agent Service started successfully. Heartbeat active (dynamic interval), WebSocket push sync enabled, full inventory every 1 hour.");
             return true;
         }
 
@@ -96,6 +104,21 @@ namespace ProjectR.Agent.Service
         {
             Log("Project R Agent Service stopping...");
             _protectionRunning = false;
+
+            if (_pushDebounceTimer != null)
+            {
+                try { _pushDebounceTimer.Dispose(); }
+                catch { }
+                _pushDebounceTimer = null;
+            }
+
+            if (_pushClient != null)
+            {
+                try { _pushClient.Dispose(); }
+                catch { }
+                _pushClient = null;
+            }
+
             if (_timer != null)
             {
                 _timer.Stop();
@@ -284,11 +307,75 @@ namespace ProjectR.Agent.Service
             }
         }
 
+        private void OnPushSyncRequested(string reason, bool forceInventory)
+        {
+            Log("[PUSH] Sinyal sync_now diterima" + (string.IsNullOrEmpty(reason) ? "" : " (reason: " + reason + ")") + (forceInventory ? " [force_inventory]" : ""));
+            lock (_cycleLock)
+            {
+                _pendingForceInventory = _pendingForceInventory || forceInventory;
+                if (_pushDebounceTimer == null)
+                {
+                    _pushDebounceTimer = new System.Threading.Timer(delegate
+                    {
+                        TriggerPushSync();
+                    }, null, 500, Timeout.Infinite);
+                }
+                else
+                {
+                    _pushDebounceTimer.Change(500, Timeout.Infinite);
+                }
+            }
+        }
+
+        private void TriggerPushSync()
+        {
+            bool shouldRunNow = false;
+            bool runForceInv = false;
+
+            lock (_cycleLock)
+            {
+                if (_isBusy)
+                {
+                    _pendingSync = true;
+                    Log("[PUSH] Siklus sync sedang berjalan; menandai _pendingSync untuk eksekusi segera setelah selesai.");
+                }
+                else
+                {
+                    _isBusy = true;
+                    runForceInv = _pendingForceInventory;
+                    _pendingForceInventory = false;
+                    _pendingSync = false;
+                    shouldRunNow = true;
+                }
+            }
+
+            if (shouldRunNow)
+            {
+                RunCycleInternal(runForceInv);
+            }
+        }
+
         public void RunCycle(bool forceInventory)
         {
-            if (_isBusy) return;
-            _isBusy = true;
+            lock (_cycleLock)
+            {
+                if (_isBusy)
+                {
+                    if (forceInventory)
+                    {
+                        _pendingSync = true;
+                        _pendingForceInventory = true;
+                    }
+                    return;
+                }
+                _isBusy = true;
+            }
 
+            RunCycleInternal(forceInventory);
+        }
+
+        private void RunCycleInternal(bool forceInventory)
+        {
             try
             {
                 // Ensure legacy tasks and offending scripts from MONASys prototype are eliminated
@@ -308,6 +395,10 @@ namespace ProjectR.Agent.Service
                     {
                         Log("Submitting hardware, software, monitors, antivirus, and OS inventory to " + cfg.ServerUrl + "...");
                         DeviceInventoryData inv = SystemInfo.Collect(cfg.Token, cfg.Tag, cfg.Version);
+                        if (_pushClient != null && !string.IsNullOrEmpty(inv.device_id))
+                        {
+                            _pushClient.UpdateEndpoint(cfg.ServerUrl, cfg.Token, inv.device_id);
+                        }
                         GenericApiResponse resp = ApiClient.RegisterDevice(cfg.ServerUrl, inv);
                         if (resp != null && resp.status == "success")
                         {
@@ -330,6 +421,10 @@ namespace ProjectR.Agent.Service
                 {
                     DeviceInventoryData quickInfo = SystemInfo.Collect(cfg.Token, cfg.Tag, cfg.Version);
                     _cachedDeviceId = quickInfo.device_id;
+                    if (_pushClient != null && !string.IsNullOrEmpty(quickInfo.device_id))
+                    {
+                        _pushClient.UpdateEndpoint(cfg.ServerUrl, cfg.Token, quickInfo.device_id);
+                    }
                     HeartbeatRequest hb = new HeartbeatRequest();
                     hb.device_id = quickInfo.device_id;
                     hb.hostname = Environment.MachineName;
@@ -429,6 +524,19 @@ namespace ProjectR.Agent.Service
                             cfg.Save();
                         }
 
+                        if (hbResp.interval > 0)
+                        {
+                            int intervalSec = hbResp.interval;
+                            if (intervalSec < 15) intervalSec = 15;
+                            if (intervalSec > 86400) intervalSec = 86400;
+                            double targetMs = intervalSec * 1000.0;
+                            if (_timer != null && Math.Abs(_timer.Interval - targetMs) > 500)
+                            {
+                                _timer.Interval = targetMs;
+                                Log("[HEARTBEAT] Interval polling disesuaikan menjadi " + intervalSec + " detik.");
+                            }
+                        }
+
                         // Silent OTA Auto-Update check (PRD Phase 1)
                         if (!string.IsNullOrEmpty(hbResp.version))
                         {
@@ -463,7 +571,31 @@ namespace ProjectR.Agent.Service
             }
             finally
             {
-                _isBusy = false;
+                bool runPending = false;
+                bool nextForceInv = false;
+                lock (_cycleLock)
+                {
+                    if (_pendingSync)
+                    {
+                        _pendingSync = false;
+                        nextForceInv = _pendingForceInventory;
+                        _pendingForceInventory = false;
+                        runPending = true;
+                    }
+                    else
+                    {
+                        _isBusy = false;
+                    }
+                }
+
+                if (runPending)
+                {
+                    Log("[PUSH] Menjalankan queued sync (_pendingSync)...");
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        RunCycleInternal(nextForceInv);
+                    });
+                }
             }
         }
 
