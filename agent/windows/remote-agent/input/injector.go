@@ -84,7 +84,7 @@ var vkMap = map[string]byte{
 
 // MoveMouse moves the Windows cursor to absolute coordinates (x, y).
 func MoveMouse(x, y int) {
-	procSetCursorPos.Call(uintptr(x), uintptr(y))
+	procSetCursorPos.Call(uintptr(int32(x)), uintptr(int32(y)))
 }
 
 // MouseDown sends a mouse button down event.

@@ -164,17 +164,20 @@ func (a *Agent) connectAndRun() error {
 	// Keep display active while connected
 	screen.PreventDisplaySleep(true)
 
-	// Send initial screen resolution & device specs (with physical & capture dimensions)
+	// Send initial screen resolution & device specs (with physical, capture dimensions & monitors)
 	cw, ch, pw, ph := a.capturer.GetDimensions()
+	monitors, selectedMon := a.capturer.GetMonitors()
 	initMsg := map[string]interface{}{
 		"type": "init",
 		"payload": map[string]interface{}{
-			"device_id":       a.cfg.DeviceID,
-			"screen_width":    cw,
-			"screen_height":   ch,
-			"physical_width":  pw,
-			"physical_height": ph,
-			"version":         "1.0.0",
+			"device_id":        a.cfg.DeviceID,
+			"screen_width":     cw,
+			"screen_height":    ch,
+			"physical_width":   pw,
+			"physical_height":  ph,
+			"monitors":         monitors,
+			"selected_monitor": selectedMon,
+			"version":          "1.0.0",
 		},
 	}
 	initBytes, _ := json.Marshal(initMsg)
@@ -284,15 +287,31 @@ func (a *Agent) captureLoop(doneChan <-chan struct{}) {
 	}
 }
 
-func (a *Agent) mapCoords(x, y int) (int, int) {
-	cw, ch, pw, ph := a.capturer.GetDimensions()
+// MapCaptureCoords maps viewer capture-space coordinates into virtual desktop coordinates.
+func MapCaptureCoords(x, y, ox, oy, cw, ch, pw, ph int) (int, int) {
 	if cw > 0 && pw > 0 && cw != pw {
 		x = (x * pw) / cw
 	}
 	if ch > 0 && ph > 0 && ch != ph {
 		y = (y * ph) / ch
 	}
-	return x, y
+	return ox + x, oy + y
+}
+
+func (a *Agent) mapCoords(x, y int) (int, int) {
+	ox, oy, cw, ch, pw, ph := a.capturer.GetCaptureRegion()
+	return MapCaptureCoords(x, y, ox, oy, cw, ch, pw, ph)
+}
+
+func (a *Agent) sendMonitorsInfo() {
+	monitors, selected := a.capturer.GetMonitors()
+	a.sendJSON(map[string]interface{}{
+		"type": "monitors_info",
+		"payload": map[string]interface{}{
+			"monitors": monitors,
+			"selected": selected,
+		},
+	})
 }
 
 func (a *Agent) handleCommand(data []byte) {
@@ -328,6 +347,7 @@ func (a *Agent) handleCommand(data []byte) {
 					"type":     "consent_response",
 					"approved": true,
 				})
+				a.sendMonitorsInfo()
 				a.streaming.Store(true)
 				screen.PreventDisplaySleep(true)
 				return
@@ -351,6 +371,7 @@ func (a *Agent) handleCommand(data []byte) {
 				"approved":   true,
 				"unattended": true,
 			})
+			a.sendMonitorsInfo()
 			a.streaming.Store(true)
 			screen.PreventDisplaySleep(true)
 			if packet, err := a.capturer.CaptureFrame(true); err == nil && packet != nil {
@@ -508,6 +529,27 @@ func (a *Agent) handleCommand(data []byte) {
 			}
 		}
 
+	case "get_monitors":
+		a.sendMonitorsInfo()
+
+	case "switch_monitor":
+		var p struct {
+			Monitor int `json:"monitor"`
+		}
+		if err := json.Unmarshal(env.Payload, &p); err == nil {
+			a.capturer.SetMonitor(p.Monitor)
+			a.sendMonitorsInfo()
+			if packet, err := a.capturer.CaptureFrame(true); err == nil && packet != nil {
+				a.connMu.Lock()
+				if a.conn != nil {
+					atomic.StoreInt32(&a.waitingAck, 1)
+					a.lastSentTime = time.Now()
+					_ = a.conn.WriteMessage(websocket.BinaryMessage, packet)
+				}
+				a.connMu.Unlock()
+			}
+		}
+
 	case "request_keyframe", "refresh":
 		log.Println("[Agent] Keyframe requested. Sending full frame...")
 		if packet, err := a.capturer.CaptureFrame(true); err == nil && packet != nil {
@@ -533,6 +575,7 @@ func (a *Agent) handleCommand(data []byte) {
 				a.stopSessionUI()
 			} else if p.Code == "viewer_joined" {
 				log.Println("[Agent] Viewer connected.")
+				a.sendMonitorsInfo()
 				if !a.requireConsent() {
 					log.Println("[Agent] Unattended mode. Resuming streaming & sending keyframe...")
 					a.streaming.Store(true)
@@ -702,6 +745,7 @@ func (a *Agent) readSessionStdout(r io.Reader) {
 
 			if approved {
 				log.Println("[Agent] Remote session APPROVED by user. Resuming screen capture...")
+				a.sendMonitorsInfo()
 				a.streaming.Store(true)
 				screen.PreventDisplaySleep(true)
 				if packet, err := a.capturer.CaptureFrame(true); err == nil && packet != nil {

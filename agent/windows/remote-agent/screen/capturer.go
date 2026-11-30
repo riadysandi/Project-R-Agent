@@ -3,9 +3,11 @@ package screen
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"log"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
@@ -27,6 +29,8 @@ var (
 	procGetDC                         = modUser32.NewProc("GetDC")
 	procReleaseDC                     = modUser32.NewProc("ReleaseDC")
 	procGetSystemMetrics              = modUser32.NewProc("GetSystemMetrics")
+	procEnumDisplayMonitors           = modUser32.NewProc("EnumDisplayMonitors")
+	procGetMonitorInfoW               = modUser32.NewProc("GetMonitorInfoW")
 	procCreateCompatibleDC            = modGdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBmp           = modGdi32.NewProc("CreateCompatibleBitmap")
 	procSelectObject                  = modGdi32.NewProc("SelectObject")
@@ -40,14 +44,19 @@ var (
 )
 
 const (
-	SM_CXSCREEN    = 0
-	SM_CYSCREEN    = 1
-	SRCCOPY        = 0x00CC0020
-	DIB_RGB_COLORS = 0
-	BI_RGB         = 0
-	GENERIC_ALL    = 0x10000000
+	SM_CXSCREEN        = 0
+	SM_CYSCREEN        = 1
+	SM_XVIRTUALSCREEN  = 76
+	SM_YVIRTUALSCREEN  = 77
+	SM_CXVIRTUALSCREEN = 78
+	SM_CYVIRTUALSCREEN = 79
+	MONITORINFOF_PRIMARY = 1
+	SRCCOPY            = 0x00CC0020
+	DIB_RGB_COLORS     = 0
+	BI_RGB             = 0
+	GENERIC_ALL        = 0x10000000
 
-	COLORONCOLOR                               = 3
+	COLORONCOLOR = 3
 
 	ES_SYSTEM_REQUIRED  = 0x00000001
 	ES_DISPLAY_REQUIRED = 0x00000002
@@ -99,19 +108,136 @@ type BITMAPINFO struct {
 	BmiColors [1]uint32
 }
 
+type RECT struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
+type MONITORINFOEXW struct {
+	CbSize    uint32
+	RcMonitor RECT
+	RcWork    RECT
+	DwFlags   uint32
+	SzDevice  [32]uint16
+}
+
+// MonitorInfo describes a physical display monitor in virtual desktop coordinates.
+type MonitorInfo struct {
+	Index   int    `json:"index"`
+	Name    string `json:"name"`
+	Left    int    `json:"left"`
+	Top     int    `json:"top"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+	Primary bool   `json:"primary"`
+}
+
 // Capturer handles screen capture and frame encoding.
 type Capturer struct {
-	PhysicalWidth  int
-	PhysicalHeight int
-	CaptureWidth   int
-	CaptureHeight  int
-	Quality        int
-	ScaleMode      string // "auto", "high", "low", "eco"
-	seq            uint32
-	lastHash       uint64
-	unchangedCt    int
-	bufPool        sync.Pool
-	mu             sync.Mutex
+	OriginX         int
+	OriginY         int
+	PhysicalWidth   int
+	PhysicalHeight  int
+	CaptureWidth    int
+	CaptureHeight   int
+	SelectedMonitor int // 0 = Primary (default), 1+ = Secondary, -1 = All Monitors
+	Monitors        []MonitorInfo
+	Quality         int
+	ScaleMode       string // "auto", "high", "low", "eco"
+	seq             uint32
+	lastHash        uint64
+	unchangedCt     int
+	bufPool         sync.Pool
+	mu              sync.Mutex
+}
+
+var (
+	enumMu       sync.Mutex
+	enumResults  []MonitorInfo
+	enumCallback = syscall.NewCallback(func(hMonitor, hdcMonitor, lprcMonitor, dwData uintptr) uintptr {
+		var mi MONITORINFOEXW
+		mi.CbSize = uint32(unsafe.Sizeof(mi))
+		ret, _, _ := procGetMonitorInfoW.Call(hMonitor, uintptr(unsafe.Pointer(&mi)))
+		if ret != 0 {
+			w := int(mi.RcMonitor.Right - mi.RcMonitor.Left)
+			h := int(mi.RcMonitor.Bottom - mi.RcMonitor.Top)
+			if w > 0 && h > 0 {
+				enumResults = append(enumResults, MonitorInfo{
+					Left:    int(mi.RcMonitor.Left),
+					Top:     int(mi.RcMonitor.Top),
+					Width:   w,
+					Height:  h,
+					Primary: (mi.DwFlags & MONITORINFOF_PRIMARY) != 0,
+				})
+			}
+		}
+		return 1
+	})
+)
+
+// EnumerateMonitors enumerates active display monitors, sorting the primary monitor to index 0.
+func EnumerateMonitors() []MonitorInfo {
+	enumMu.Lock()
+	enumResults = nil
+	procEnumDisplayMonitors.Call(0, 0, enumCallback, 0)
+	list := make([]MonitorInfo, len(enumResults))
+	copy(list, enumResults)
+	enumResults = nil
+	enumMu.Unlock()
+
+	if len(list) == 0 {
+		pw, ph := GetScreenSize()
+		return []MonitorInfo{
+			{
+				Index:   0,
+				Name:    "Layar 1 (Utama)",
+				Left:    0,
+				Top:     0,
+				Width:   pw,
+				Height:  ph,
+				Primary: true,
+			},
+		}
+	}
+
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].Primary != list[j].Primary {
+			return list[i].Primary
+		}
+		if list[i].Left != list[j].Left {
+			return list[i].Left < list[j].Left
+		}
+		return list[i].Top < list[j].Top
+	})
+
+	for i := range list {
+		list[i].Index = i
+		if list[i].Primary {
+			list[i].Name = fmt.Sprintf("Layar %d (Utama)", i+1)
+		} else {
+			list[i].Name = fmt.Sprintf("Layar %d", i+1)
+		}
+	}
+	return list
+}
+
+// GetVirtualScreenBounds returns the bounding box of all monitors combined.
+func GetVirtualScreenBounds() (int, int, int, int) {
+	vx, _, _ := procGetSystemMetrics.Call(uintptr(SM_XVIRTUALSCREEN))
+	vy, _, _ := procGetSystemMetrics.Call(uintptr(SM_YVIRTUALSCREEN))
+	vw, _, _ := procGetSystemMetrics.Call(uintptr(SM_CXVIRTUALSCREEN))
+	vh, _, _ := procGetSystemMetrics.Call(uintptr(SM_CYVIRTUALSCREEN))
+	x := int(int32(vx))
+	y := int(int32(vy))
+	w := int(int32(vw))
+	h := int(int32(vh))
+	if w <= 0 || h <= 0 {
+		sw, sh := GetScreenSize()
+		return 0, 0, sw, sh
+	}
+	return x, y, w, h
 }
 
 // NewCapturer initializes screen capturer with DPI awareness and primary display dimensions.
@@ -120,25 +246,46 @@ func NewCapturer(quality int) *Capturer {
 		quality = 55
 	}
 
-	log.Println("[Capturer] Calling GetScreenSize()...")
-	pw, ph := GetScreenSize()
-	log.Printf("[Capturer] NewCapturer: physical screen size is %dx%d", pw, ph)
+	log.Println("[Capturer] Enumerating monitors...")
+	monitors := EnumerateMonitors()
 
 	c := &Capturer{
-		PhysicalWidth:  pw,
-		PhysicalHeight: ph,
-		Quality:        quality,
-		ScaleMode:      "auto",
+		SelectedMonitor: 0,
+		Monitors:        monitors,
+		Quality:         quality,
+		ScaleMode:       "auto",
 		bufPool: sync.Pool{
 			New: func() interface{} {
 				return new(bytes.Buffer)
 			},
 		},
 	}
-	log.Println("[Capturer] Calling recomputeDimensions()...")
-	c.recomputeDimensions(pw, ph)
-	log.Printf("[Capturer] NewCapturer: initialized with CaptureSize %dx%d", c.CaptureWidth, c.CaptureHeight)
+	c.refreshRegionLocked()
+	log.Printf("[Capturer] NewCapturer: %d monitor(s), origin=(%d,%d), physical=%dx%d, capture=%dx%d",
+		len(c.Monitors), c.OriginX, c.OriginY, c.PhysicalWidth, c.PhysicalHeight, c.CaptureWidth, c.CaptureHeight)
 	return c
+}
+
+func (c *Capturer) refreshRegionLocked() (int, int, int, int, bool) {
+	c.Monitors = EnumerateMonitors()
+	var ox, oy, pw, ph int
+	if c.SelectedMonitor == -1 {
+		ox, oy, pw, ph = GetVirtualScreenBounds()
+	} else {
+		if c.SelectedMonitor < 0 || c.SelectedMonitor >= len(c.Monitors) {
+			c.SelectedMonitor = 0
+		}
+		m := c.Monitors[c.SelectedMonitor]
+		ox, oy, pw, ph = m.Left, m.Top, m.Width, m.Height
+	}
+
+	changed := ox != c.OriginX || oy != c.OriginY || pw != c.PhysicalWidth || ph != c.PhysicalHeight
+	c.OriginX = ox
+	c.OriginY = oy
+	if pw != c.PhysicalWidth || ph != c.PhysicalHeight || c.CaptureWidth == 0 || c.CaptureHeight == 0 {
+		c.recomputeDimensions(pw, ph)
+	}
+	return ox, oy, pw, ph, changed
 }
 
 // recomputeDimensions calculates target capture width/height based on physical screen and mode
@@ -167,8 +314,12 @@ func (c *Capturer) recomputeDimensions(pw, ph int) {
 			c.CaptureHeight = ph
 		}
 	default: // "auto" / "balanced"
-		// 1366px max width gives the sweet spot: crisp text and 25-30 FPS speed
+		// 1366px max width gives the sweet spot: crisp text and 25-30 FPS speed.
+		// Raise cap to 1920px when viewing all combined wide monitors so text stays legible.
 		maxWidth := 1366
+		if c.SelectedMonitor == -1 && pw > 2000 {
+			maxWidth = 1920
+		}
 		if pw > maxWidth {
 			c.CaptureWidth = maxWidth
 			c.CaptureHeight = (ph * maxWidth) / pw
@@ -185,6 +336,47 @@ func (c *Capturer) recomputeDimensions(pw, ph int) {
 	if c.CaptureHeight%2 != 0 {
 		c.CaptureHeight--
 	}
+}
+
+// SetMonitor switches the active capture monitor (0+ for specific monitor, -1 for all monitors).
+func (c *Capturer) SetMonitor(index int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.Monitors = EnumerateMonitors()
+	target := index
+	if target != -1 && (target < 0 || target >= len(c.Monitors)) {
+		target = 0
+	}
+	changed := target != c.SelectedMonitor
+	c.SelectedMonitor = target
+	if changed {
+		c.lastHash = 0
+		c.unchangedCt = 0
+	}
+	_, _, _, _, regionChanged := c.refreshRegionLocked()
+	return changed || regionChanged
+}
+
+// GetMonitors returns a snapshot of available monitors and the currently selected index.
+func (c *Capturer) GetMonitors() ([]MonitorInfo, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.Monitors = EnumerateMonitors()
+	if c.SelectedMonitor != -1 && (c.SelectedMonitor < 0 || c.SelectedMonitor >= len(c.Monitors)) {
+		c.SelectedMonitor = 0
+	}
+	out := make([]MonitorInfo, len(c.Monitors))
+	copy(out, c.Monitors)
+	return out, c.SelectedMonitor
+}
+
+// GetCaptureRegion returns the current virtual desktop origin, capture size, and physical size.
+func (c *Capturer) GetCaptureRegion() (ox, oy, cw, ch, pw, ph int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.OriginX, c.OriginY, c.CaptureWidth, c.CaptureHeight, c.PhysicalWidth, c.PhysicalHeight
 }
 
 // GetDimensions returns current capture and physical dimensions
@@ -219,10 +411,7 @@ func (c *Capturer) CaptureFrame(force bool) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	pw, ph := GetScreenSize()
-	if pw != c.PhysicalWidth || ph != c.PhysicalHeight {
-		c.recomputeDimensions(pw, ph)
-	}
+	ox, oy, pw, ph, _ := c.refreshRegionLocked()
 
 	cw := c.CaptureWidth
 	ch := c.CaptureHeight
@@ -247,14 +436,14 @@ func (c *Capturer) CaptureFrame(force bool) ([]byte, error) {
 
 	oldBmp, _, _ := procSelectObject.Call(hdcMem, hBitmap)
 
-	// High speed hardware capture & scaling
+	// High speed hardware capture & scaling (cast ox/oy via int32 to preserve negative secondary monitor coords)
 	if cw == pw && ch == ph {
-		procBitBlt.Call(hdcMem, 0, 0, uintptr(cw), uintptr(ch), hdcScreen, 0, 0, uintptr(SRCCOPY))
+		procBitBlt.Call(hdcMem, 0, 0, uintptr(cw), uintptr(ch), hdcScreen, uintptr(int32(ox)), uintptr(int32(oy)), uintptr(SRCCOPY))
 	} else {
 		procSetStretchBltMode.Call(hdcMem, uintptr(COLORONCOLOR))
 		procStretchBlt.Call(
 			hdcMem, 0, 0, uintptr(cw), uintptr(ch),
-			hdcScreen, 0, 0, uintptr(pw), uintptr(ph),
+			hdcScreen, uintptr(int32(ox)), uintptr(int32(oy)), uintptr(pw), uintptr(ph),
 			uintptr(SRCCOPY),
 		)
 	}
