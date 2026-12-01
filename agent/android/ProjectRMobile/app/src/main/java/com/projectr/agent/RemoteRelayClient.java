@@ -8,11 +8,14 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.WindowManager;
 
 import androidx.core.app.NotificationCompat;
@@ -41,6 +44,7 @@ public class RemoteRelayClient {
     private static final String ALERT_CHANNEL_ID = "project_r_remote_alerts";
     private static final int ALERT_NOTIF_ID = 2401;
     private static final int CHAT_NOTIF_ID = 2402;
+    private static final int ACCESS_NOTIF_ID = 2404;
 
     public static final String ACTION_CONSENT_CLOSED = "com.projectr.agent.REMOTE_CONSENT_CLOSED";
     public static final String ACTION_CHAT_RECEIVED = "com.projectr.agent.REMOTE_CHAT_RECEIVED";
@@ -70,6 +74,7 @@ public class RemoteRelayClient {
     private final AtomicInteger frameSeq = new AtomicInteger(0);
 
     private volatile long lastFrameSentMs = 0L;
+    private volatile long lastTouchWarnMs = 0L;
     private volatile int targetFps = 15;
     private volatile int jpegQuality = 60;
 
@@ -117,6 +122,23 @@ public class RemoteRelayClient {
         return instance;
     }
 
+    public static RemoteRelayClient getInstanceIfInitialized() {
+        return instance;
+    }
+
+    public static void notifyTouchStatusIfInitialized() {
+        RemoteRelayClient rc = instance;
+        if (rc != null) {
+            if (ProjectRAccessibilityService.isAvailable()) {
+                NotificationManager nm = (NotificationManager) rc.appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    nm.cancel(ACCESS_NOTIF_ID);
+                }
+            }
+            rc.sendTouchStatus();
+        }
+    }
+
     private OkHttpClient buildOkHttpClient() {
         return new OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
@@ -125,19 +147,39 @@ public class RemoteRelayClient {
                 .build();
     }
 
-    private void refreshMetrics() {
+    public synchronized boolean refreshMetrics() {
+        int prevPhysW = physicalWidth;
+        int prevPhysH = physicalHeight;
+        int prevCapW = captureWidth;
+        int prevCapH = captureHeight;
         try {
-            WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
-            if (wm != null) {
-                DisplayMetrics dm = new DisplayMetrics();
-                wm.getDefaultDisplay().getRealMetrics(dm);
-                if (dm.widthPixels > 0 && dm.heightPixels > 0) {
-                    physicalWidth = dm.widthPixels;
-                    physicalHeight = dm.heightPixels;
-                    computeCaptureSize();
+            DisplayMetrics dm = new DisplayMetrics();
+            boolean gotMetrics = false;
+            DisplayManager dpm = (DisplayManager) appContext.getSystemService(Context.DISPLAY_SERVICE);
+            if (dpm != null) {
+                Display d = dpm.getDisplay(Display.DEFAULT_DISPLAY);
+                if (d != null) {
+                    d.getRealMetrics(dm);
+                    gotMetrics = dm.widthPixels > 0 && dm.heightPixels > 0;
                 }
             }
+            if (!gotMetrics) {
+                WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    wm.getDefaultDisplay().getRealMetrics(dm);
+                    gotMetrics = dm.widthPixels > 0 && dm.heightPixels > 0;
+                }
+            }
+            if (gotMetrics) {
+                physicalWidth = dm.widthPixels;
+                physicalHeight = dm.heightPixels;
+                computeCaptureSize();
+            }
         } catch (Exception ignored) {}
+        return prevPhysW != physicalWidth
+                || prevPhysH != physicalHeight
+                || prevCapW != captureWidth
+                || prevCapH != captureHeight;
     }
 
     private void computeCaptureSize() {
@@ -312,11 +354,13 @@ public class RemoteRelayClient {
         }, delayMs);
     }
 
-    private void sendInit() {
+    public void sendInit() {
         try {
             refreshMetrics();
             JSONObject payload = new JSONObject();
             payload.put("device_id", NetworkHelper.getDeviceId(appContext));
+            payload.put("platform", "android");
+            payload.put("touch_enabled", ProjectRAccessibilityService.isAvailable());
             payload.put("screen_width", captureWidth);
             payload.put("screen_height", captureHeight);
             payload.put("physical_width", physicalWidth);
@@ -328,6 +372,31 @@ public class RemoteRelayClient {
             env.put("payload", payload);
             sendJson(env);
         } catch (Exception ignored) {}
+    }
+
+    public void sendTouchStatus() {
+        try {
+            refreshMetrics();
+            JSONObject payload = new JSONObject();
+            payload.put("platform", "android");
+            payload.put("touch_enabled", ProjectRAccessibilityService.isAvailable());
+            payload.put("screen_width", captureWidth);
+            payload.put("screen_height", captureHeight);
+            payload.put("physical_width", physicalWidth);
+            payload.put("physical_height", physicalHeight);
+
+            JSONObject env = new JSONObject();
+            env.put("type", "touch_status");
+            env.put("payload", payload);
+            sendJson(env);
+        } catch (Exception ignored) {}
+    }
+
+    public void onDisplayMetricsChanged() {
+        refreshMetrics();
+        waitingAck.set(false);
+        sendInit();
+        sendTouchStatus();
     }
 
     public boolean sendJson(JSONObject obj) {
@@ -368,6 +437,7 @@ public class RemoteRelayClient {
     }
 
     public void onConsentApproved() {
+        refreshMetrics();
         consentApproved.set(true);
         promptActive.set(false);
         streaming.set(true);
@@ -378,6 +448,8 @@ public class RemoteRelayClient {
             obj.put("approved", true);
             sendJson(obj);
         } catch (Exception ignored) {}
+        sendInit();
+        sendTouchStatus();
     }
 
     public void onConsentRejected(String reason) {
@@ -506,7 +578,7 @@ public class RemoteRelayClient {
                 }
 
                 case "mouse_down":
-                    if (consentApproved.get() && payload != null) {
+                    if (consentApproved.get() && payload != null && ensureTouchAvailableForLog()) {
                         float mx = mapX(payload.optInt("x", 0));
                         float my = mapY(payload.optInt("y", 0));
                         ProjectRAccessibilityService.handleMouseDown(mx, my);
@@ -514,7 +586,7 @@ public class RemoteRelayClient {
                     break;
 
                 case "mouse_up":
-                    if (consentApproved.get() && payload != null) {
+                    if (consentApproved.get() && payload != null && ensureTouchAvailableForLog()) {
                         float mx = mapX(payload.optInt("x", 0));
                         float my = mapY(payload.optInt("y", 0));
                         ProjectRAccessibilityService.handleMouseUp(mx, my, physicalWidth, physicalHeight);
@@ -522,15 +594,36 @@ public class RemoteRelayClient {
                     break;
 
                 case "wheel":
-                    if (consentApproved.get() && payload != null) {
+                    if (consentApproved.get() && payload != null && ensureTouchAvailableForLog()) {
                         int dy = payload.optInt("delta_y", 0);
                         ProjectRAccessibilityService.handleWheel(dy, physicalWidth, physicalHeight);
                     }
                     break;
 
                 case "key_down":
-                    if (consentApproved.get() && payload != null) {
+                    if (consentApproved.get() && payload != null && ensureTouchAvailableForLog()) {
                         ProjectRAccessibilityService.handleKeyDown(payload.optString("key", ""));
+                    }
+                    break;
+
+                case "nav_action": {
+                    if (consentApproved.get() && ensureTouchAvailableForLog()) {
+                        JSONObject p = payload != null ? payload : env;
+                        String action = p.optString("action", "");
+                        if (!action.isEmpty()) {
+                            ProjectRAccessibilityService.performNavAction(action);
+                        }
+                    }
+                    break;
+                }
+
+                case "request_accessibility":
+                    if (consentApproved.get() || promptActive.get()) {
+                        if (ProjectRAccessibilityService.isAvailable()) {
+                            sendTouchStatus();
+                        } else {
+                            openAccessibilitySettingsOrNotify();
+                        }
                     }
                     break;
 
@@ -587,6 +680,47 @@ public class RemoteRelayClient {
         });
     }
 
+    private boolean ensureTouchAvailableForLog() {
+        if (ProjectRAccessibilityService.isAvailable()) {
+            return true;
+        }
+        long now = System.currentTimeMillis();
+        if (now - lastTouchWarnMs >= 5000L) {
+            lastTouchWarnMs = now;
+            Log.w(TAG, "Remote touch/input dropped: ProjectRAccessibilityService is not enabled.");
+            sendTouchStatus();
+        }
+        return false;
+    }
+
+    private void openAccessibilitySettingsOrNotify() {
+        Intent settingsIntent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        settingsIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            ensureAlertChannel(nm);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+            PendingIntent pi = PendingIntent.getActivity(appContext, ACCESS_NOTIF_ID, settingsIntent, flags);
+            NotificationCompat.Builder b = new NotificationCompat.Builder(appContext, ALERT_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.ic_menu_manage)
+                    .setContentTitle("Aktifkan Kontrol Sentuh Project R")
+                    .setContentText("Ketuk untuk membuka Pengaturan Aksesibilitas dan aktifkan Project R.")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi);
+            nm.notify(ACCESS_NOTIF_ID, b.build());
+        }
+
+        mainHandler.post(() -> {
+            try {
+                appContext.startActivity(settingsIntent);
+            } catch (Exception e) {
+                Log.w(TAG, "Direct Accessibility Settings launch blocked; relying on notification: " + e.getMessage());
+            }
+        });
+    }
+
     public void stopRemoteSessionLocally(String reason) {
         promptActive.set(false);
         consentApproved.set(false);
@@ -600,6 +734,7 @@ public class RemoteRelayClient {
         NotificationManager nm = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.cancel(ALERT_NOTIF_ID);
+            nm.cancel(ACCESS_NOTIF_ID);
         }
 
         ChatListener listener = this.chatListener;

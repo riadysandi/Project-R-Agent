@@ -36,7 +36,10 @@ public class RemoteConsentActivity extends AppCompatActivity implements RemoteRe
     private ScrollView chatScroll;
     private EditText inputChat;
     private TextView txtTimer;
-    private TextView txtTouchStatus;
+    private TextView txtConsentTouchStatus;
+    private Button btnConsentAccess;
+    private TextView txtSessionTouchStatus;
+    private Button btnSessionAccess;
     private CountDownTimer countdownTimer;
 
     @Override
@@ -93,26 +96,14 @@ public class RemoteConsentActivity extends AppCompatActivity implements RemoteRe
         desc.setPadding(0, 18, 0, 22);
         consentCard.addView(desc);
 
-        txtTouchStatus = new TextView(this);
-        boolean canTouch = ProjectRAccessibilityService.isAvailable();
-        txtTouchStatus.setText(canTouch
-                ? "Kontrol sentuh jarak jauh (Accessibility): AKTIF"
-                : "Mode tampilan layar aktif. Untuk izinkan kontrol sentuh jarak jauh, aktifkan Aksesibilitas Project R.");
-        txtTouchStatus.setTextColor(Color.parseColor(canTouch ? "#34d399" : "#fbbf24"));
-        txtTouchStatus.setTextSize(12f);
-        txtTouchStatus.setPadding(0, 0, 0, 16);
-        consentCard.addView(txtTouchStatus);
+        txtConsentTouchStatus = createTouchStatusBadge();
+        consentCard.addView(txtConsentTouchStatus, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addSpacer(consentCard, 12);
 
-        if (!canTouch) {
-            Button btnAccess = makeButton("Aktifkan Kontrol Sentuh (Opsional)", "#1e293b", "#93c5fd");
-            btnAccess.setOnClickListener(v -> {
-                try {
-                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                } catch (Exception ignored) {}
-            });
-            consentCard.addView(btnAccess, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            addSpacer(consentCard, 18);
-        }
+        btnConsentAccess = makeButton("Aktifkan Kontrol Sentuh", "#1e3a8a", "#e0f2fe");
+        btnConsentAccess.setOnClickListener(v -> openAccessibilitySettings());
+        consentCard.addView(btnConsentAccess, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addSpacer(consentCard, 18);
 
         txtTimer = new TextView(this);
         txtTimer.setTextColor(Color.parseColor("#fbbf24"));
@@ -159,8 +150,19 @@ public class RemoteConsentActivity extends AppCompatActivity implements RemoteRe
         sTitle.setTextColor(Color.parseColor("#34d399"));
         sTitle.setTextSize(15f);
         sTitle.setTypeface(null, android.graphics.Typeface.BOLD);
-        sTitle.setPadding(0, 0, 0, 14);
+        sTitle.setPadding(0, 0, 0, 12);
         sessionCard.addView(sTitle);
+
+        txtSessionTouchStatus = createTouchStatusBadge();
+        sessionCard.addView(txtSessionTouchStatus, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addSpacer(sessionCard, 10);
+
+        btnSessionAccess = makeButton("Aktifkan Kontrol Sentuh", "#1e3a8a", "#e0f2fe");
+        btnSessionAccess.setOnClickListener(v -> openAccessibilitySettings());
+        sessionCard.addView(btnSessionAccess, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        addSpacer(sessionCard, 14);
+
+        refreshTouchStatusUi();
 
         chatScroll = new ScrollView(this);
         chatPanel = new LinearLayout(this);
@@ -211,13 +213,47 @@ public class RemoteConsentActivity extends AppCompatActivity implements RemoteRe
     @Override
     protected void onResume() {
         super.onResume();
-        if (txtTouchStatus != null) {
-            boolean canTouch = ProjectRAccessibilityService.isAvailable();
-            txtTouchStatus.setText(canTouch
-                    ? "Kontrol sentuh jarak jauh (Accessibility): AKTIF"
-                    : "Mode tampilan layar aktif. Untuk izinkan kontrol sentuh jarak jauh, aktifkan Aksesibilitas Project R.");
-            txtTouchStatus.setTextColor(Color.parseColor(canTouch ? "#34d399" : "#fbbf24"));
+        refreshTouchStatusUi();
+        RemoteRelayClient.getInstance(this).sendTouchStatus();
+    }
+
+    private void openAccessibilitySettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        } catch (Exception e) {
+            Toast.makeText(this, "Tidak dapat membuka Pengaturan Aksesibilitas.", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void refreshTouchStatusUi() {
+        boolean canTouch = ProjectRAccessibilityService.isAvailable();
+        applyTouchBadgeState(txtConsentTouchStatus, btnConsentAccess, canTouch);
+        applyTouchBadgeState(txtSessionTouchStatus, btnSessionAccess, canTouch);
+    }
+
+    private void applyTouchBadgeState(TextView badge, Button actionBtn, boolean canTouch) {
+        if (badge != null) {
+            badge.setText(canTouch
+                    ? "● Kontrol Sentuh (Accessibility): AKTIF"
+                    : "● Kontrol Sentuh (Accessibility): NONAKTIF — Layar hanya lihat");
+            badge.setTextColor(Color.parseColor(canTouch ? "#34d399" : "#fbbf24"));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(14f);
+            bg.setColor(Color.parseColor(canTouch ? "#052e16" : "#422006"));
+            bg.setStroke(2, Color.parseColor(canTouch ? "#166534" : "#92400e"));
+            badge.setBackground(bg);
+        }
+        if (actionBtn != null) {
+            actionBtn.setVisibility(canTouch ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private TextView createTouchStatusBadge() {
+        TextView tv = new TextView(this);
+        tv.setTextSize(12f);
+        tv.setTypeface(null, android.graphics.Typeface.BOLD);
+        tv.setPadding(24, 16, 24, 16);
+        return tv;
     }
 
     @Override

@@ -22,6 +22,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 
 import androidx.core.app.NotificationCompat;
 
@@ -36,12 +37,19 @@ public class RemoteScreenService extends Service {
     public static final String EXTRA_RESULT_CODE = "result_code";
     public static final String EXTRA_RESULT_DATA = "result_data";
 
+    private final Object captureLock = new Object();
     private MediaProjection mediaProjection;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayListener;
     private HandlerThread captureThread;
     private Handler captureHandler;
-    private long lastCapturedMs = 0L;
+    private volatile long lastCapturedMs = 0L;
+    private volatile int currentCaptureWidth = 0;
+    private volatile int currentCaptureHeight = 0;
+    private volatile int currentDensityDpi = 0;
+    private volatile int lastDisplayRotation = -1;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -104,68 +112,67 @@ public class RemoteScreenService extends Service {
                 stopSelf();
                 return;
             }
-            mediaProjection = mpm.getMediaProjection(resultCode, resultData);
-            if (mediaProjection == null) {
+            MediaProjection projection = mpm.getMediaProjection(resultCode, resultData);
+            if (projection == null) {
                 stopSelf();
                 return;
             }
 
             RemoteRelayClient relay = RemoteRelayClient.getInstance(this);
-            int width = relay.getCaptureWidth();
-            int height = relay.getCaptureHeight();
+            relay.refreshMetrics();
             DisplayMetrics dm = getResources().getDisplayMetrics();
 
-            captureThread = new HandlerThread("ProjectRScreenCapture");
-            captureThread.start();
-            captureHandler = new Handler(captureThread.getLooper());
+            synchronized (captureLock) {
+                mediaProjection = projection;
+                currentCaptureWidth = relay.getCaptureWidth();
+                currentCaptureHeight = relay.getCaptureHeight();
+                currentDensityDpi = dm.densityDpi;
+                lastDisplayRotation = getCurrentRotation();
 
-            mediaProjection.registerCallback(new MediaProjection.Callback() {
-                @Override
-                public void onStop() {
-                    cleanupCapture();
-                    RemoteRelayClient.getInstance(RemoteScreenService.this).onClientEndedSession();
-                    stopSelf();
-                }
-            }, captureHandler);
+                captureThread = new HandlerThread("ProjectRScreenCapture");
+                captureThread.start();
+                captureHandler = new Handler(captureThread.getLooper());
 
-            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
-            imageReader.setOnImageAvailableListener(reader -> {
-                Image image = null;
-                try {
-                    image = reader.acquireLatestImage();
-                    if (image == null) return;
-
-                    RemoteRelayClient rc = RemoteRelayClient.getInstance(this);
-                    if (rc.shouldSkipFrameForBackpressure()) return;
-
-                    int fps = Math.max(1, rc.getTargetFps());
-                    long minInterval = 1000L / fps;
-                    long now = System.currentTimeMillis();
-                    if (now - lastCapturedMs < minInterval) return;
-
-                    byte[] jpeg = encodeImageToJpeg(image, width, height, rc.getJpegQuality());
-                    if (jpeg != null && rc.sendJpegFrame(jpeg)) {
-                        lastCapturedMs = now;
+                mediaProjection.registerCallback(new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        cleanupCapture();
+                        RemoteRelayClient.getInstance(RemoteScreenService.this).onClientEndedSession();
+                        stopSelf();
                     }
-                } catch (Exception e) {
-                    Log.w(TAG, "Frame capture error: " + e.getMessage());
-                } finally {
-                    if (image != null) {
-                        try { image.close(); } catch (Exception ignored) {}
-                    }
-                }
-            }, captureHandler);
+                }, captureHandler);
 
-            virtualDisplay = mediaProjection.createVirtualDisplay(
-                    "ProjectRRemoteDisplay",
-                    width,
-                    height,
-                    dm.densityDpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    imageReader.getSurface(),
-                    null,
-                    captureHandler
-            );
+                imageReader = createImageReader(currentCaptureWidth, currentCaptureHeight);
+                virtualDisplay = mediaProjection.createVirtualDisplay(
+                        "ProjectRRemoteDisplay",
+                        currentCaptureWidth,
+                        currentCaptureHeight,
+                        currentDensityDpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        imageReader.getSurface(),
+                        null,
+                        captureHandler
+                );
+
+                displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+                if (displayManager != null) {
+                    displayListener = new DisplayManager.DisplayListener() {
+                        @Override
+                        public void onDisplayAdded(int displayId) {}
+
+                        @Override
+                        public void onDisplayRemoved(int displayId) {}
+
+                        @Override
+                        public void onDisplayChanged(int displayId) {
+                            if (displayId == Display.DEFAULT_DISPLAY) {
+                                handleDisplayChange();
+                            }
+                        }
+                    };
+                    displayManager.registerDisplayListener(displayListener, captureHandler);
+                }
+            }
 
             relay.onConsentApproved();
         } catch (Exception e) {
@@ -174,7 +181,128 @@ public class RemoteScreenService extends Service {
         }
     }
 
-    private byte[] encodeImageToJpeg(Image image, int width, int height, int quality) {
+    private ImageReader createImageReader(int width, int height) {
+        ImageReader reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+        reader.setOnImageAvailableListener(r -> {
+            Image image = null;
+            try {
+                synchronized (captureLock) {
+                    if (r != imageReader) {
+                        return;
+                    }
+                }
+
+                int rot = getCurrentRotation();
+                if (rot != -1 && rot != lastDisplayRotation && captureHandler != null) {
+                    captureHandler.post(this::handleDisplayChange);
+                }
+
+                image = r.acquireLatestImage();
+                if (image == null) return;
+
+                RemoteRelayClient rc = RemoteRelayClient.getInstance(this);
+                if (rc.shouldSkipFrameForBackpressure()) return;
+
+                int fps = Math.max(1, rc.getTargetFps());
+                long minInterval = 1000L / fps;
+                long now = System.currentTimeMillis();
+                if (now - lastCapturedMs < minInterval) return;
+
+                byte[] jpeg = encodeImageToJpeg(image, rc.getJpegQuality());
+                if (jpeg != null && rc.sendJpegFrame(jpeg)) {
+                    lastCapturedMs = now;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "Frame capture error: " + e.getMessage());
+            } finally {
+                if (image != null) {
+                    try { image.close(); } catch (Exception ignored) {}
+                }
+            }
+        }, captureHandler);
+        return reader;
+    }
+
+    private void handleDisplayChange() {
+        RemoteRelayClient rc = RemoteRelayClient.getInstance(this);
+        boolean notifyViewer = false;
+
+        synchronized (captureLock) {
+            if (mediaProjection == null || virtualDisplay == null || captureHandler == null) {
+                return;
+            }
+            lastDisplayRotation = getCurrentRotation();
+            boolean metricsChanged = rc.refreshMetrics();
+            int newW = rc.getCaptureWidth();
+            int newH = rc.getCaptureHeight();
+            int newDpi = getResources().getDisplayMetrics().densityDpi;
+
+            if (newW > 0 && newH > 0 && (newW != currentCaptureWidth || newH != currentCaptureHeight)) {
+                try {
+                    ImageReader oldReader = imageReader;
+                    ImageReader newReader = createImageReader(newW, newH);
+                    try {
+                        virtualDisplay.setSurface(null);
+                    } catch (Exception ignored) {}
+                    if (oldReader != null) {
+                        try { oldReader.close(); } catch (Exception ignored) {}
+                    }
+                    imageReader = newReader;
+                    currentCaptureWidth = newW;
+                    currentCaptureHeight = newH;
+                    currentDensityDpi = newDpi;
+
+                    try {
+                        virtualDisplay.resize(newW, newH, newDpi);
+                        virtualDisplay.setSurface(newReader.getSurface());
+                    } catch (Exception resizeEx) {
+                        Log.w(TAG, "virtualDisplay.resize failed, recreating VirtualDisplay: " + resizeEx.getMessage());
+                        try { virtualDisplay.release(); } catch (Exception ignored) {}
+                        virtualDisplay = mediaProjection.createVirtualDisplay(
+                                "ProjectRRemoteDisplay",
+                                newW,
+                                newH,
+                                newDpi,
+                                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                                newReader.getSurface(),
+                                null,
+                                captureHandler
+                        );
+                    }
+                    Log.i(TAG, "Resized remote capture to " + newW + "x" + newH
+                            + " (physical " + rc.getPhysicalWidth() + "x" + rc.getPhysicalHeight() + ")");
+                    notifyViewer = true;
+                } catch (Exception e) {
+                    Log.e(TAG, "Failed to resize capture after orientation change: " + e.getMessage());
+                }
+            } else if (metricsChanged) {
+                notifyViewer = true;
+            }
+        }
+
+        if (notifyViewer) {
+            rc.onDisplayMetricsChanged();
+        }
+    }
+
+    private int getCurrentRotation() {
+        try {
+            DisplayManager dm = displayManager != null
+                    ? displayManager
+                    : (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+            if (dm != null) {
+                Display d = dm.getDisplay(Display.DEFAULT_DISPLAY);
+                if (d != null) return d.getRotation();
+            }
+        } catch (Exception ignored) {}
+        return -1;
+    }
+
+    private byte[] encodeImageToJpeg(Image image, int quality) {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        if (width <= 0 || height <= 0) return null;
+
         Image.Plane[] planes = image.getPlanes();
         if (planes == null || planes.length == 0) return null;
 
@@ -200,10 +328,20 @@ public class RemoteScreenService extends Service {
     }
 
     private void cleanupCapture() {
-        try { if (virtualDisplay != null) { virtualDisplay.release(); virtualDisplay = null; } } catch (Exception ignored) {}
-        try { if (imageReader != null) { imageReader.close(); imageReader = null; } } catch (Exception ignored) {}
-        try { if (mediaProjection != null) { mediaProjection.stop(); mediaProjection = null; } } catch (Exception ignored) {}
-        try { if (captureThread != null) { captureThread.quitSafely(); captureThread = null; } } catch (Exception ignored) {}
+        synchronized (captureLock) {
+            if (displayManager != null && displayListener != null) {
+                try { displayManager.unregisterDisplayListener(displayListener); } catch (Exception ignored) {}
+                displayListener = null;
+            }
+            try { if (virtualDisplay != null) { virtualDisplay.release(); virtualDisplay = null; } } catch (Exception ignored) {}
+            try { if (imageReader != null) { imageReader.close(); imageReader = null; } } catch (Exception ignored) {}
+            try { if (mediaProjection != null) { mediaProjection.stop(); mediaProjection = null; } } catch (Exception ignored) {}
+            try { if (captureThread != null) { captureThread.quitSafely(); captureThread = null; } } catch (Exception ignored) {}
+            captureHandler = null;
+            currentCaptureWidth = 0;
+            currentCaptureHeight = 0;
+            lastDisplayRotation = -1;
+        }
     }
 
     @Override
