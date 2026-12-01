@@ -1,312 +1,1012 @@
 <!DOCTYPE html>
-<html class="dark" lang="id">
+<html lang="id">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Project R Mobile Guardian</title>
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: "class",
-      theme: {
-        extend: {
-          colors: {
-            "surface": "#070b14",
-            "surface-card": "#0b1326",
-            "surface-container": "#131b2e",
-            "surface-container-high": "#1e293b",
-            "primary": "#38bdf8",
-            "secondary": "#10b981",
-            "error": "#ef4444"
-          },
-          fontFamily: {
-            sans: ["Inter", "sans-serif"],
-            mono: ["JetBrains Mono", "monospace"],
-            display: ["Space Grotesk", "sans-serif"]
-          }
-        }
-      }
-    };
-  </script>
   <style>
-    body {
-      background-color: #0b1326;
-      color: #dae2fd;
-      font-family: 'Inter', sans-serif;
-      user-select: none;
-      -webkit-user-select: none;
-      overscroll-behavior: none;
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
       margin: 0;
       padding: 0;
+      width: 100%;
       min-height: 100vh;
-      min-height: 100dvh;
+      background-color: #0b1326;
+      color: #dae2fd;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-user-select: none;
+      user-select: none;
+      overscroll-behavior: none;
+      -webkit-font-smoothing: antialiased;
     }
-    .pb-safe {
-      padding-bottom: max(env(safe-area-inset-bottom, 16px), 16px);
-    }
-    .pt-safe {
-      padding-top: max(env(safe-area-inset-top, 16px), 16px);
+    body {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+      padding: 14px 16px 18px 16px;
     }
     ::-webkit-scrollbar { display: none; }
+
+    .hidden { display: none !important; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+
+    /* Layout helpers (flex-gap-free for Android 7+ / Chrome 51+) */
+    .flex-row {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+    }
+    .flex-between {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+    }
+    .flex-center {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+    }
+    .flex-col {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+    }
+    .row-space-sm > * + * { margin-left: 6px; }
+    .row-space-md > * + * { margin-left: 10px; }
+    .row-space-lg > * + * { margin-left: 12px; }
+    .stack-xs > * + * { margin-top: 6px; }
+    .stack-sm > * + * { margin-top: 8px; }
+    .stack-md > * + * { margin-top: 12px; }
+    .stack-lg > * + * { margin-top: 16px; }
+    .truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Icons */
+    .icon-wrap {
+      display: -webkit-inline-flex;
+      display: inline-flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      vertical-align: middle;
+      line-height: 1;
+      -webkit-flex-shrink: 0;
+      flex-shrink: 0;
+    }
+    .svg-icon { display: block; }
+    .svg-14 { width: 14px; height: 14px; }
+    .svg-15 { width: 15px; height: 15px; }
+    .svg-16 { width: 16px; height: 16px; }
+    .svg-18 { width: 18px; height: 18px; }
+    .svg-19 { width: 19px; height: 19px; }
+    .svg-20 { width: 20px; height: 20px; }
+    .svg-36 { width: 36px; height: 36px; }
+
+    .text-sky { color: #38bdf8; }
+    .text-sky-light { color: #7dd3fc; }
+    .text-emerald { color: #34d399; }
+    .text-emerald-light { color: #6ee7b7; }
+    .text-amber { color: #fbbf24; }
+    .text-amber-light { color: #fcd34d; }
+    .text-red { color: #f87171; }
+    .text-purple { color: #c084fc; }
+    .text-muted { color: #94a3b8; }
+    .text-dim { color: #64748b; }
+    .text-white { color: #ffffff; }
+
+    /* Views */
+    #view-dashboard {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+      -webkit-flex: 1 1 auto;
+      flex: 1 1 auto;
+      width: 100%;
+    }
+    #view-settings {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-flex: 1 1 auto;
+      flex: 1 1 auto;
+      width: 100%;
+      overflow-y: auto;
+      padding-bottom: 28px;
+    }
+
+    /* Header */
+    .header-bar {
+      width: 100%;
+      padding-top: 2px;
+    }
+    .logo-img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      background-color: #0f172a;
+      padding: 2px;
+      object-fit: contain;
+      display: block;
+    }
+    .brand-title {
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.05em;
+      color: #ffffff;
+      line-height: 1.2;
+    }
+    .brand-sub {
+      font-size: 10px;
+      color: #94a3b8;
+      line-height: 1.3;
+    }
+    .status-pill {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      padding: 5px 10px;
+      border-radius: 9999px;
+      background-color: rgba(30, 41, 59, 0.85);
+      border: 1px solid rgba(51, 65, 85, 0.7);
+    }
+    .status-pill-text {
+      font-size: 10px;
+      font-weight: 600;
+      margin-left: 6px;
+      white-space: nowrap;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      display: inline-block;
+      -webkit-flex-shrink: 0;
+      flex-shrink: 0;
+    }
+    .dot-ok { background-color: #34d399; }
+    .dot-warn { background-color: #fbbf24; }
+    .dot-err { background-color: #f87171; }
+    .dot-muted { background-color: #94a3b8; }
+
+    .btn-icon {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background-color: rgba(30, 41, 59, 0.85);
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      padding: 0;
+      cursor: pointer;
+    }
+    .btn-icon:active { opacity: 0.8; }
+
+    /* Cards */
+    .card {
+      width: 100%;
+      border-radius: 16px;
+      background-color: rgba(15, 23, 42, 0.78);
+      border: 1px solid #1e293b;
+      padding: 15px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    }
+    .hero-card {
+      position: relative;
+      overflow: hidden;
+      border-radius: 16px;
+      background-color: rgba(15, 23, 42, 0.68);
+      border: 1px solid rgba(30, 41, 59, 0.9);
+      padding: 18px 12px;
+      text-align: center;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+    }
+    .hero-glow {
+      position: absolute;
+      width: 170px;
+      height: 170px;
+      border-radius: 9999px;
+      background: radial-gradient(circle, rgba(16, 185, 129, 0.18) 0%, rgba(16, 185, 129, 0) 70%);
+      top: -20px;
+      left: 50%;
+      margin-left: -85px;
+      pointer-events: none;
+    }
+    .shield-outer {
+      position: relative;
+      width: 78px;
+      height: 78px;
+      margin: 4px auto 8px auto;
+      border-radius: 9999px;
+      background-color: #1e293b;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+    }
+    .shield-pulse {
+      position: absolute;
+      top: -4px;
+      right: -4px;
+      bottom: -4px;
+      left: -4px;
+      border-radius: 9999px;
+      background-color: rgba(16, 185, 129, 0.18);
+    }
+    .shield-inner {
+      position: relative;
+      width: 62px;
+      height: 62px;
+      border-radius: 9999px;
+      background-color: #020617;
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #34d399;
+    }
+    .hero-title {
+      margin: 6px 0 0 0;
+      font-size: 19px;
+      font-weight: 700;
+      color: #ffffff;
+      letter-spacing: -0.01em;
+    }
+    .hero-desc {
+      margin: 4px auto 0 auto;
+      font-size: 12px;
+      color: #94a3b8;
+      max-width: 290px;
+      line-height: 1.4;
+    }
+    .heartbeat-capsule {
+      display: -webkit-inline-flex;
+      display: inline-flex;
+      -webkit-align-items: center;
+      align-items: center;
+      margin-top: 12px;
+      padding: 6px 14px;
+      border-radius: 9999px;
+      background-color: rgba(30, 41, 59, 0.85);
+      border: 1px solid #334155;
+    }
+    .heartbeat-dot-box {
+      position: relative;
+      width: 8px;
+      height: 8px;
+      display: -webkit-inline-flex;
+      display: inline-flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      margin-right: 8px;
+    }
+    .heartbeat-text {
+      font-size: 10px;
+      font-weight: 600;
+    }
+
+    /* Section Header & Badges */
+    .section-title {
+      font-weight: 600;
+      font-size: 13.5px;
+      color: #ffffff;
+    }
+    .badge-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .badge-sky { background-color: #082f49; color: #7dd3fc; border: 1px solid #075985; }
+    .badge-amber { background-color: #451a03; color: #fcd34d; border: 1px solid #92400e; }
+    .badge-purple { background-color: #3b0764; color: #d8b4fe; border: 1px solid #7e22ce; }
+    .badge-emerald { background-color: #1e293b; color: #6ee7b7; border: 1px solid rgba(4, 120, 87, 0.7); }
+    .badge-slate { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155; }
+
+    /* Data Rows */
+    .data-row {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+      padding: 10px 11px;
+      border-radius: 12px;
+      background-color: rgba(2, 6, 23, 0.65);
+      border: 1px solid rgba(30, 41, 59, 0.75);
+    }
+    .data-row-tag {
+      background-color: rgba(2, 6, 23, 0.85);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+    }
+    .data-label { font-size: 12px; color: #94a3b8; }
+    .data-label-strong { font-size: 12px; font-weight: 500; color: #cbd5e1; }
+    .data-val-tag { font-size: 12px; font-weight: 700; color: #6ee7b7; letter-spacing: 0.04em; }
+    .data-val-model { font-size: 12px; font-weight: 600; color: #ffffff; max-width: 165px; }
+    .data-val-os { font-size: 12px; font-weight: 600; color: #38bdf8; }
+    .data-val-id { font-size: 10px; color: #94a3b8; max-width: 170px; }
+
+    .btn-edit-tag {
+      padding: 5px;
+      border-radius: 8px;
+      background-color: rgba(6, 78, 59, 0.65);
+      border: 1px solid rgba(16, 185, 129, 0.45);
+      color: #34d399;
+      cursor: pointer;
+    }
+    .btn-edit-tag:active { opacity: 0.8; }
+
+    /* Policy Grid (4 columns, flex-wrap for Chrome 51+ compatibility) */
+    .policy-grid {
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-wrap: wrap;
+      flex-wrap: wrap;
+      margin: -4px;
+    }
+    .policy-cell {
+      width: 25%;
+      padding: 4px;
+    }
+    .policy-tile {
+      position: relative;
+      width: 100%;
+      height: 38px;
+      border-radius: 12px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    .policy-tile:active { -webkit-transform: scale(0.95); transform: scale(0.95); }
+    .policy-tile-red {
+      background-color: rgba(69, 10, 10, 0.65);
+      border-color: rgba(185, 28, 28, 0.65);
+      color: #fca5a5;
+    }
+    .policy-tile-amber {
+      background-color: rgba(69, 26, 3, 0.65);
+      border-color: rgba(180, 83, 9, 0.65);
+      color: #fcd34d;
+    }
+    .policy-tile-green {
+      background-color: rgba(6, 78, 59, 0.65);
+      border-color: rgba(4, 120, 87, 0.65);
+      color: #6ee7b7;
+    }
+    .policy-tile-selected {
+      box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.65);
+    }
+    .policy-drift-dot {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background-color: #fbbf24;
+    }
+
+    .detail-note {
+      font-size: 11px;
+      border-radius: 12px;
+      padding: 7px 12px;
+      line-height: 1.4;
+      border: 1px solid transparent;
+    }
+    .detail-note-amber { background-color: rgba(69, 26, 3, 0.55); border-color: rgba(180, 83, 9, 0.6); color: #fde68a; }
+    .detail-note-green { background-color: rgba(6, 78, 59, 0.45); border-color: rgba(4, 120, 87, 0.55); color: #a7f3d0; }
+    .detail-note-red { background-color: rgba(69, 10, 10, 0.45); border-color: rgba(185, 28, 28, 0.55); color: #fecaca; }
+
+    .reason-box {
+      margin: 0;
+      font-size: 11px;
+      border-radius: 12px;
+      padding: 8px 12px;
+      line-height: 1.45;
+      color: #fcd34d;
+      background-color: rgba(69, 26, 3, 0.45);
+      border: 1px solid rgba(180, 83, 9, 0.55);
+    }
+    .reason-box-ok {
+      color: #6ee7b7;
+      background-color: rgba(6, 78, 59, 0.35);
+      border: 1px solid rgba(4, 120, 87, 0.55);
+    }
+
+    /* Buttons */
+    .btn-admin {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 12px;
+      border: 1px solid transparent;
+      cursor: pointer;
+    }
+    .btn-admin-default {
+      background-color: #1e293b;
+      color: #7dd3fc;
+      border-color: rgba(7, 89, 133, 0.65);
+    }
+    .btn-admin-owner {
+      background-color: rgba(59, 7, 100, 0.5);
+      color: #d8b4fe;
+      border-color: rgba(107, 33, 168, 0.6);
+      opacity: 0.85;
+      cursor: default;
+    }
+    .btn-admin-limited {
+      background-color: rgba(69, 26, 3, 0.45);
+      color: #fcd34d;
+      border-color: rgba(146, 64, 14, 0.6);
+      opacity: 0.9;
+      cursor: default;
+    }
+
+    /* Live Health Gauges (2 columns) */
+    .gauge-grid {
+      display: -webkit-flex;
+      display: flex;
+      width: 100%;
+      margin: 0 -5px;
+    }
+    .gauge-col {
+      width: 50%;
+      -webkit-flex: 1 1 50%;
+      flex: 1 1 50%;
+      padding: 0 5px;
+    }
+    .gauge-card {
+      background-color: rgba(15, 23, 42, 0.68);
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 11px 12px;
+    }
+    .gauge-kicker {
+      font-size: 9px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #94a3b8;
+    }
+    .gauge-val {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #ffffff;
+      margin-top: 3px;
+    }
+    .gauge-sub {
+      font-size: 9.5px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+
+    /* Primary Button & Footer */
+    .btn-primary {
+      width: 100%;
+      height: 46px;
+      background-color: #0ea5e9;
+      color: #020617;
+      font-weight: 700;
+      font-size: 13.5px;
+      border: none;
+      border-radius: 12px;
+      box-shadow: 0 8px 20px rgba(14, 165, 233, 0.22);
+      cursor: pointer;
+    }
+    .btn-primary:active { -webkit-transform: scale(0.98); transform: scale(0.98); }
+    .btn-primary:disabled { opacity: 0.7; }
+    .btn-link {
+      width: 100%;
+      padding: 10px;
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .footnote {
+      margin: 0;
+      font-size: 10px;
+      color: #64748b;
+      text-align: center;
+      font-weight: 500;
+    }
+
+    /* Settings Form */
+    .settings-header {
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 12px;
+      padding-top: 4px;
+    }
+    .btn-back {
+      width: 36px;
+      height: 36px;
+      border-radius: 12px;
+      background-color: #1e293b;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      padding: 0;
+      cursor: pointer;
+      -webkit-flex-shrink: 0;
+      flex-shrink: 0;
+    }
+    .settings-title { margin: 0; font-size: 14px; font-weight: 700; color: #ffffff; }
+    .settings-sub { margin: 2px 0 0 0; font-size: 10.5px; color: #94a3b8; }
+    .field-label { font-size: 12px; font-weight: 600; color: #cbd5e1; }
+    .field-hint { margin: 0; font-size: 10.5px; color: #64748b; line-height: 1.35; }
+    .input-dark {
+      width: 100%;
+      background-color: #020617;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 10px 13px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    .input-dark:focus { border-color: #38bdf8; }
+    .input-tag { color: #fbbf24; font-weight: 700; text-transform: uppercase; }
+    .input-tag-green { color: #34d399; font-weight: 700; text-transform: uppercase; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      background-color: rgba(0, 0, 0, 0.82);
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-card {
+      width: 100%;
+      max-width: 380px;
+      background-color: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 18px;
+      box-shadow: 0 20px 40px rgba(0, 0, 0, 0.55);
+    }
+    .modal-head {
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 10px;
+    }
+    .modal-title { margin: 0; font-size: 14px; font-weight: 700; color: #ffffff; }
+    .btn-close-x {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 18px;
+      cursor: pointer;
+      padding: 2px 6px;
+    }
+    .btn-row {
+      display: -webkit-flex;
+      display: flex;
+      padding-top: 6px;
+    }
+    .btn-row > button {
+      -webkit-flex: 1 1 50%;
+      flex: 1 1 50%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 12px;
+      border: none;
+      cursor: pointer;
+    }
+    .btn-row > button + button { margin-left: 8px; }
+    .btn-cancel { background-color: #1e293b; color: #cbd5e1; }
+    .btn-confirm { background-color: #059669; color: #ffffff; }
+
+    /* Lockdown View */
+    #view-lockdown {
+      position: fixed;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      background-color: #450a0a;
+      z-index: 55;
+      padding: 20px;
+      color: #ffffff;
+      overflow-y: auto;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: space-between;
+      justify-content: space-between;
+    }
+    .lock-badge {
+      display: -webkit-inline-flex;
+      display: inline-flex;
+      -webkit-align-items: center;
+      align-items: center;
+      padding: 5px 12px;
+      border-radius: 9999px;
+      background-color: rgba(127, 29, 29, 0.85);
+      border: 1px solid #ef4444;
+      color: #fecaca;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .lock-circle {
+      width: 64px;
+      height: 64px;
+      border-radius: 9999px;
+      background-color: rgba(127, 29, 29, 0.45);
+      border: 2px solid #ef4444;
+      margin: 10px auto;
+      color: #f87171;
+      box-shadow: 0 0 24px rgba(239, 68, 68, 0.45);
+    }
+    .lock-card {
+      width: 100%;
+      max-width: 380px;
+      background-color: rgba(0, 0, 0, 0.58);
+      border: 1px solid rgba(185, 28, 28, 0.8);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .pin-wrap { position: relative; width: 100%; }
+    .input-pin {
+      width: 100%;
+      background-color: rgba(69, 10, 10, 0.92);
+      border: 1px solid #b91c1c;
+      border-radius: 12px;
+      padding: 10px 40px 10px 14px;
+      font-size: 14px;
+      color: #ffffff;
+      text-align: center;
+      letter-spacing: 0.14em;
+      outline: none;
+    }
+    .input-pin:focus { border-color: #f87171; }
+    .btn-eye {
+      position: absolute;
+      top: 50%;
+      right: 10px;
+      margin-top: -14px;
+      width: 28px;
+      height: 28px;
+      background: transparent;
+      border: none;
+      color: #f87171;
+      padding: 0;
+      cursor: pointer;
+    }
+    .btn-unlock {
+      width: 100%;
+      padding: 10px 14px;
+      background: linear-gradient(90deg, #dc2626, #e11d48);
+      border: none;
+      border-radius: 12px;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .lock-info-card {
+      width: 100%;
+      max-width: 380px;
+      background-color: rgba(0, 0, 0, 0.42);
+      border: 1px solid rgba(127, 29, 29, 0.8);
+      border-radius: 16px;
+      padding: 14px;
+      font-size: 12px;
+    }
+
+    /* Toast */
+    #toast {
+      position: fixed;
+      bottom: 20px;
+      left: 16px;
+      right: 16px;
+      background-color: #0f172a;
+      border: 1px solid #334155;
+      color: #ffffff;
+      font-size: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
+      z-index: 60;
+      pointer-events: none;
+      opacity: 0;
+      -webkit-transform: translateY(90px);
+      transform: translateY(90px);
+      -webkit-transition: all 0.25s ease;
+      transition: all 0.25s ease;
+    }
+    #toast.toast-visible {
+      opacity: 1;
+      -webkit-transform: translateY(0);
+      transform: translateY(0);
+    }
+
+    /* Animations */
+    @-webkit-keyframes spinAnim {
+      from { -webkit-transform: rotate(0deg); transform: rotate(0deg); }
+      to { -webkit-transform: rotate(360deg); transform: rotate(360deg); }
+    }
+    @keyframes spinAnim {
+      from { -webkit-transform: rotate(0deg); transform: rotate(0deg); }
+      to { -webkit-transform: rotate(360deg); transform: rotate(360deg); }
+    }
+    .animate-spin {
+      -webkit-animation: spinAnim 1s linear infinite;
+      animation: spinAnim 1s linear infinite;
+    }
+
+    @-webkit-keyframes pulseAnim {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+    @keyframes pulseAnim {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+    .animate-pulse {
+      -webkit-animation: pulseAnim 2s ease-in-out infinite;
+      animation: pulseAnim 2s ease-in-out infinite;
+    }
+
+    @-webkit-keyframes pingAnim {
+      75%, 100% { -webkit-transform: scale(2); transform: scale(2); opacity: 0; }
+    }
+    @keyframes pingAnim {
+      75%, 100% { -webkit-transform: scale(2); transform: scale(2); opacity: 0; }
+    }
+    .ping-ring {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      border-radius: 9999px;
+      background-color: #34d399;
+      opacity: 0.75;
+      -webkit-animation: pingAnim 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+      animation: pingAnim 1.5s cubic-bezier(0, 0, 0.2, 1) infinite;
+    }
   </style>
 </head>
-<body class="flex flex-col min-h-screen pt-safe pb-safe px-4 select-none justify-between">
+<body>
 
   <!-- ======================================================== -->
-  <!-- VIEW 1: MAIN DASHBOARD (STITCH DESIGN - FULL BLEED)      -->
+  <!-- VIEW 1: MAIN DASHBOARD                                   -->
   <!-- ======================================================== -->
-  <div id="view-dashboard" class="flex flex-col flex-1 justify-between space-y-4">
+  <div id="view-dashboard" class="stack-lg">
 
-    <!-- 1. HEADER SEDERHANA -->
-    <header class="flex items-center justify-between w-full pt-1">
-      <div class="flex items-center space-x-2.5">
-        <img src="img/logo.png" alt="Project R Logo" class="w-8 h-8 rounded-lg border border-sky-500/40 shadow-sm object-contain bg-slate-900 p-0.5" />
-        <div class="flex flex-col">
-          <span class="font-display font-bold text-base tracking-wider text-white">PROJECT R</span>
-          <span id="header-device-info" class="font-mono text-[10px] text-slate-400">Mobile Guardian v2.3</span>
+    <!-- 1. HEADER -->
+    <header class="header-bar flex-between">
+      <div class="flex-row row-space-md">
+        <img src="img/logo.png" alt="Project R Logo" class="logo-img" />
+        <div class="flex-col">
+          <span class="brand-title">PROJECT R</span>
+          <span id="header-device-info" class="mono brand-sub">Mobile Guardian v2.4.11</span>
         </div>
       </div>
-      
-      <!-- Right Controls: Status & Settings -->
-      <div class="flex items-center space-x-2">
-        <div id="status-pill" class="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-slate-800/80 border border-slate-700/60">
-          <span id="status-pill-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
-          <span id="status-pill-text" class="font-mono text-[10px] font-semibold text-amber-300">PR-AGENT : MENUNGGU</span>
+
+      <div class="flex-row row-space-sm">
+        <div id="status-pill" class="status-pill">
+          <span id="status-pill-dot" class="dot dot-warn"></span>
+          <span id="status-pill-text" class="mono status-pill-text text-amber-light">PR-AGENT : MENUNGGU</span>
         </div>
-        <button onclick="openSettings()" title="Pengaturan Server" class="w-8 h-8 rounded-lg bg-slate-800/80 border border-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-all">
-          <span class="material-symbols-outlined text-[18px]">settings</span>
+        <button type="button" onclick="openSettings()" title="Pengaturan Server" class="btn-icon flex-center">
+          <span class="icon-wrap" data-icon="settings" data-size="18"></span>
         </button>
       </div>
     </header>
 
-    <!-- 2. HERO STATUS (CENTERPIECE VISUAL DENGAN TAMENG) -->
-    <section class="flex flex-col items-center justify-center text-center py-5 px-3 relative overflow-hidden rounded-2xl bg-slate-900/60 border border-slate-800/80 shadow-lg">
-      <!-- Glow Backing -->
-      <div class="absolute w-44 h-44 rounded-full bg-emerald-500/15 blur-3xl pointer-events-none -top-4"></div>
+    <!-- 2. HERO STATUS -->
+    <section class="hero-card">
+      <div class="hero-glow"></div>
 
-      <!-- Glowing Shield Avatar -->
-      <div class="relative flex items-center justify-center my-2">
-        <div class="absolute inset-0 rounded-full bg-emerald-500/20 blur-xl animate-pulse"></div>
-        <div class="w-20 h-20 rounded-full bg-slate-800 flex items-center justify-center relative shadow-lg">
-          <div class="w-16 h-16 rounded-full bg-slate-950 flex items-center justify-center border border-emerald-500/40">
-            <span class="material-symbols-outlined text-[36px] text-emerald-400 drop-shadow-[0_0_12px_rgba(16,185,129,0.7)]" style="font-variation-settings: 'FILL' 1;">
-              verified_user
-            </span>
-          </div>
+      <div class="shield-outer flex-center">
+        <div class="shield-pulse animate-pulse"></div>
+        <div class="shield-inner flex-center">
+          <span class="icon-wrap" data-icon="verified_user" data-size="36"></span>
         </div>
       </div>
 
-      <!-- Main Status Text -->
-      <h1 id="hero-title" class="font-display font-bold text-xl text-white tracking-tight mt-2">
-        PERANGKAT TERLINDUNGI
-      </h1>
-      <p id="hero-desc" class="text-xs text-slate-400 max-w-xs mt-1">
-        Detak jantung aktif terhubung ke server endpoint SecOps.
-      </p>
+      <h1 id="hero-title" class="hero-title">PERANGKAT TERLINDUNGI</h1>
+      <p id="hero-desc" class="hero-desc">Detak jantung aktif terhubung ke server endpoint SecOps.</p>
 
-      <!-- Telemetry Heartbeat Capsule -->
-      <div class="inline-flex items-center space-x-2 mt-3 px-3.5 py-1.5 rounded-full bg-slate-800/80 border border-slate-700">
-        <span class="relative flex h-2 w-2" id="hero-heartbeat-dot">
-          <span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>
+      <div class="heartbeat-capsule">
+        <span class="heartbeat-dot-box" id="hero-heartbeat-dot">
+          <span class="dot dot-warn"></span>
         </span>
-        <span id="hero-heartbeat-text" class="font-mono text-[10px] font-semibold text-amber-300">
-          Menunggu Sinkronisasi...
-        </span>
+        <span id="hero-heartbeat-text" class="mono heartbeat-text text-amber-light">Menunggu Sinkronisasi...</span>
       </div>
     </section>
 
-    <!-- 3. KARTU INFO ASET & PERANGKAT -->
-    <section class="w-full rounded-2xl bg-slate-900/70 border border-slate-800 p-4 space-y-3 shadow-md">
-      <div class="flex items-center justify-between pb-1">
-        <div class="flex items-center space-x-2">
-          <span class="material-symbols-outlined text-sky-400 text-[18px]">badge</span>
-          <span class="font-semibold text-sm text-white">Data Aset Perangkat</span>
+    <!-- 3. DATA ASET & PERANGKAT -->
+    <section class="card stack-md">
+      <div class="flex-between">
+        <div class="flex-row row-space-sm">
+          <span class="icon-wrap text-sky" data-icon="badge" data-size="18"></span>
+          <span class="section-title">Data Aset Perangkat</span>
         </div>
-        <span id="badge-enrolled" class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800">
-          REGISTERED
-        </span>
+        <span id="badge-enrolled" class="mono badge-pill badge-sky">REGISTERED</span>
       </div>
 
-      <!-- Data Rows -->
-      <div class="flex flex-col space-y-2">
-        <!-- Nomor Aset (Editable) -->
-        <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/80 border border-emerald-500/40 hover:border-emerald-500 transition-colors">
-          <div class="flex items-center space-x-2 text-slate-400">
-            <span class="material-symbols-outlined text-[16px] text-emerald-400">tag</span>
-            <span class="text-xs font-medium text-slate-300">Nomor Aset (TAG)</span>
+      <div class="flex-col stack-sm">
+        <div class="data-row data-row-tag">
+          <div class="flex-row row-space-sm">
+            <span class="icon-wrap text-emerald" data-icon="tag" data-size="16"></span>
+            <span class="data-label-strong">Nomor Aset (TAG)</span>
           </div>
-          <div class="flex items-center space-x-2">
-            <span id="display-asset-tag" class="font-mono text-xs font-bold text-emerald-300 tracking-wide">
-              -
-            </span>
-            <button onclick="openEditTagModal()" title="Ubah Nomor Aset" class="p-1 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500 hover:text-slate-950 transition-all flex items-center justify-center">
-              <span class="material-symbols-outlined text-[14px]">edit</span>
+          <div class="flex-row row-space-sm">
+            <span id="display-asset-tag" class="mono data-val-tag">-</span>
+            <button type="button" onclick="openEditTagModal()" title="Ubah Nomor Aset" class="btn-edit-tag flex-center">
+              <span class="icon-wrap" data-icon="edit" data-size="14"></span>
             </button>
           </div>
         </div>
 
-        <!-- Perangkat Fisik (Hardware Model) -->
-        <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/60">
-          <div class="flex items-center space-x-2 text-slate-400">
-            <span class="material-symbols-outlined text-[16px]">smartphone</span>
-            <span class="text-xs">Model Perangkat</span>
+        <div class="data-row">
+          <div class="flex-row row-space-sm">
+            <span class="icon-wrap text-muted" data-icon="smartphone" data-size="16"></span>
+            <span class="data-label">Model Perangkat</span>
           </div>
-          <div class="flex items-center space-x-1.5">
-            <span id="display-device-model" class="text-xs font-semibold text-white truncate max-w-[170px]">-</span>
-            <span class="material-symbols-outlined text-emerald-400 text-[15px]" title="Terverifikasi">check_circle</span>
+          <div class="flex-row row-space-sm">
+            <span id="display-device-model" class="data-val-model truncate">-</span>
+            <span class="icon-wrap text-emerald" data-icon="check_circle" data-size="15" title="Terverifikasi"></span>
           </div>
         </div>
 
-        <!-- Sistem Operasi -->
-        <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/60">
-          <div class="flex items-center space-x-2 text-slate-400">
-            <span class="material-symbols-outlined text-[16px]">terminal</span>
-            <span class="text-xs">Sistem Operasi</span>
+        <div class="data-row">
+          <div class="flex-row row-space-sm">
+            <span class="icon-wrap text-muted" data-icon="terminal" data-size="16"></span>
+            <span class="data-label">Sistem Operasi</span>
           </div>
-          <span id="display-os-version" class="font-mono text-xs font-semibold text-sky-400">-</span>
+          <span id="display-os-version" class="mono data-val-os">-</span>
         </div>
 
-        <!-- ID Perangkat -->
-        <div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/60">
-          <div class="flex items-center space-x-2 text-slate-400">
-            <span class="material-symbols-outlined text-[16px]">fingerprint</span>
-            <span class="text-xs">ID Perangkat</span>
+        <div class="data-row">
+          <div class="flex-row row-space-sm">
+            <span class="icon-wrap text-muted" data-icon="fingerprint" data-size="16"></span>
+            <span class="data-label">ID Perangkat</span>
           </div>
-          <span id="display-device-id" class="font-mono text-[10px] text-slate-400 truncate max-w-[170px]">-</span>
+          <span id="display-device-id" class="mono data-val-id truncate">-</span>
         </div>
       </div>
     </section>
 
-    <!-- 4. STATUS PROTEKSI MDM & KEBIJAKAN -->
-    <section class="w-full rounded-2xl bg-slate-900/70 border border-slate-800 p-4 space-y-2.5 shadow-md">
-      <div class="flex items-center justify-between">
-        <div class="flex items-center space-x-2">
-          <span class="material-symbols-outlined text-purple-400 text-[18px]">admin_panel_settings</span>
-          <span class="font-semibold text-sm text-white">Proteksi MDM &amp; Kebijakan</span>
+    <!-- 4. PROTEKSI MDM & KEBIJAKAN -->
+    <section class="card stack-sm">
+      <div class="flex-between">
+        <div class="flex-row row-space-sm">
+          <span class="icon-wrap text-purple" data-icon="admin_panel_settings" data-size="18"></span>
+          <span class="section-title">Proteksi MDM &amp; Kebijakan</span>
         </div>
-        <span id="admin-status-pill" class="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-          MEMERIKSA...
-        </span>
+        <span id="admin-status-pill" class="mono badge-pill badge-slate">MEMERIKSA...</span>
       </div>
 
-      <div id="policy-active-grid" class="grid grid-cols-4 gap-2 hidden"></div>
+      <div id="policy-active-grid" class="policy-grid hidden"></div>
 
-      <div id="policy-detail-note" class="text-[11px] rounded-xl px-3 py-1.5 hidden leading-snug"></div>
+      <div id="policy-detail-note" class="detail-note hidden"></div>
 
-      <p id="policy-camera-reason" class="text-[11px] text-amber-300 bg-amber-950/40 border border-amber-700/50 rounded-xl px-3 py-2 hidden leading-relaxed"></p>
+      <p id="policy-camera-reason" class="reason-box hidden"></p>
 
-      <button id="btn-admin-activate" onclick="requestAdmin()" class="w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-800/60 font-semibold text-xs rounded-xl flex items-center justify-center space-x-2 transition-all cursor-pointer">
-        <span class="material-symbols-outlined text-[16px]">security</span>
+      <button type="button" id="btn-admin-activate" onclick="requestAdmin()" class="btn-admin btn-admin-default flex-center row-space-sm">
+        <span class="icon-wrap" data-icon="security" data-size="16"></span>
         <span>Aktifkan Proteksi Device Admin</span>
       </button>
     </section>
 
     <!-- 5. LIVE HEALTH GAUGES -->
-    <section class="grid grid-cols-2 gap-2.5 w-full">
-      <div class="bg-slate-900/60 border border-slate-800 rounded-xl p-3 flex flex-col space-y-0.5">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-[9px] uppercase tracking-wider text-slate-400">ENCRYPTION</span>
-          <span class="material-symbols-outlined text-emerald-400 text-[14px]">lock</span>
+    <section class="gauge-grid">
+      <div class="gauge-col">
+        <div class="gauge-card">
+          <div class="flex-between">
+            <span class="mono gauge-kicker">ENCRYPTION</span>
+            <span class="icon-wrap text-emerald" data-icon="lock" data-size="14"></span>
+          </div>
+          <div class="gauge-val">AES-256 GCM</div>
+          <div class="mono gauge-sub">Hardware-backed</div>
         </div>
-        <span class="font-display font-semibold text-xs text-white">AES-256 GCM</span>
-        <span class="font-mono text-[9px] text-slate-500">Hardware-backed</span>
       </div>
-      <div class="bg-slate-900/60 border border-slate-800 rounded-xl p-3 flex flex-col space-y-0.5">
-        <div class="flex items-center justify-between">
-          <span class="font-mono text-[9px] uppercase tracking-wider text-slate-400">AGENT DAEMON</span>
-          <span class="material-symbols-outlined text-sky-400 text-[14px]">bolt</span>
+      <div class="gauge-col">
+        <div class="gauge-card">
+          <div class="flex-between">
+            <span class="mono gauge-kicker">AGENT DAEMON</span>
+            <span class="icon-wrap text-sky" data-icon="bolt" data-size="14"></span>
+          </div>
+          <div class="gauge-val">Active Sync</div>
+          <div class="mono gauge-sub">0 Failures / 24h</div>
         </div>
-        <span class="font-display font-semibold text-xs text-white">Active Sync</span>
-        <span class="font-mono text-[9px] text-slate-500">0 Failures / 24h</span>
       </div>
     </section>
 
     <!-- 6. TOMBOL UTAMA & FOOTNOTE -->
-    <footer class="flex flex-col items-center w-full pt-1 space-y-2">
-      <button id="sync-btn" onclick="syncNow()" class="w-full h-12 bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-slate-950 font-bold text-sm rounded-xl flex items-center justify-center space-x-2 shadow-lg shadow-sky-500/20 transition-all duration-150">
-        <span class="material-symbols-outlined text-[20px]" id="sync-icon">sync</span>
+    <footer class="flex-col stack-sm" style="width:100%; padding-top:4px;">
+      <button type="button" id="sync-btn" onclick="syncNow()" class="btn-primary flex-center row-space-sm">
+        <span id="sync-icon" class="icon-wrap" data-icon="sync" data-size="20"></span>
         <span id="sync-text">Sinkronkan Sekarang</span>
       </button>
-      <p class="text-[10px] text-slate-500 text-center font-medium">
-        Dikelola secara terpusat oleh IT Infrastructure.
-      </p>
+      <p class="footnote">Dikelola secara terpusat oleh IT Infrastructure.</p>
     </footer>
 
   </div>
 
   <!-- ======================================================== -->
-  <!-- VIEW 2: PENGATURAN SERVER & TOKEN (DENGAN TOMBOL KEMBALI)-->
+  <!-- VIEW 2: PENGATURAN SERVER & TOKEN                        -->
   <!-- ======================================================== -->
-  <div id="view-settings" class="flex flex-col flex-1 space-y-4 hidden overflow-y-auto pb-8">
-    
-    <div class="space-y-4">
-      <!-- Header dengan Tombol Kembali -->
-      <div class="flex items-center space-x-3 border-b border-slate-800 pb-3 pt-1">
-        <button onclick="closeSettings()" class="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-300 hover:text-white transition-all">
-          <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+  <div id="view-settings" class="stack-lg hidden">
+
+    <div class="stack-lg">
+      <div class="flex-row row-space-lg settings-header">
+        <button type="button" onclick="closeSettings()" class="btn-back flex-center">
+          <span class="icon-wrap" data-icon="arrow_back" data-size="20"></span>
         </button>
-        <div class="flex flex-col">
-          <h2 class="text-sm font-bold text-white">Pengaturan Koneksi &amp; Aset</h2>
-          <p class="text-[10px] text-slate-400">Konfigurasi endpoint server dan identitas aset perangkat</p>
+        <div class="flex-col">
+          <h2 class="settings-title">Pengaturan Koneksi &amp; Aset</h2>
+          <p class="settings-sub">Konfigurasi endpoint server dan identitas aset perangkat</p>
         </div>
       </div>
 
-      <!-- Form Inputs -->
-      <div class="bg-slate-900/80 border border-slate-800 rounded-2xl p-4 space-y-4 shadow-xl">
-        <!-- Field 1: URL Server -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold text-slate-300 flex items-center space-x-1.5">
-            <span class="material-symbols-outlined text-sky-400 text-[15px]">dns</span>
+      <div class="card stack-lg">
+        <div class="stack-xs">
+          <label class="field-label flex-row row-space-sm">
+            <span class="icon-wrap text-sky" data-icon="dns" data-size="15"></span>
             <span>URL Endpoint Server:</span>
           </label>
-          <input type="text" id="settings-server-url" value="" 
-                 class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-sky-400 font-mono outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500 transition-all" 
-                 placeholder="Contoh: https://mdm.example.com" />
-          <p class="text-[10px] text-slate-500">Domain atau IP server web Project R.</p>
+          <input type="text" id="settings-server-url" value="" class="input-dark mono text-sky" placeholder="Contoh: https://mdm.example.com" />
+          <p class="field-hint">Domain atau IP server web Project R.</p>
         </div>
 
-        <!-- Field 2: Deployment Token -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold text-slate-300 flex items-center space-x-1.5">
-            <span class="material-symbols-outlined text-emerald-400 text-[15px]">key</span>
+        <div class="stack-xs">
+          <label class="field-label flex-row row-space-sm">
+            <span class="icon-wrap text-emerald" data-icon="key" data-size="15"></span>
             <span>Deployment Token:</span>
           </label>
-          <input type="password" id="settings-token" value="" 
-                 class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-emerald-400 font-mono outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition-all" 
-                 placeholder="PR-AGT-XXXXXXXXXX" />
-          <p class="text-[10px] text-slate-500">Salin token dari menu Config Receiver di server Project R.</p>
+          <input type="password" id="settings-token" value="" class="input-dark mono text-emerald" placeholder="PR-AGT-XXXXXXXXXX" />
+          <p class="field-hint">Salin token dari menu Config Receiver di server Project R.</p>
         </div>
 
-        <!-- Field 3: Asset Tag -->
-        <div class="space-y-1.5">
-          <label class="text-xs font-semibold text-slate-300 flex items-center space-x-1.5">
-            <span class="material-symbols-outlined text-amber-400 text-[15px]">label</span>
+        <div class="stack-xs">
+          <label class="field-label flex-row row-space-sm">
+            <span class="icon-wrap text-amber" data-icon="label" data-size="15"></span>
             <span>Nomor Asset TAG Perangkat:</span>
           </label>
-          <input type="text" id="settings-tag" value="" 
-                 class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-amber-400 font-mono font-bold outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500 transition-all uppercase" 
-                 placeholder="Contoh: AST-2026-001" />
-          <p class="text-[10px] text-slate-500">Nomor barcode atau tag inventaris unik perangkat ini.</p>
+          <input type="text" id="settings-tag" value="" class="input-dark mono input-tag" placeholder="Contoh: AST-2026-001" />
+          <p class="field-hint">Nomor barcode atau tag inventaris unik perangkat ini.</p>
         </div>
 
-        <!-- Save Button -->
-        <div class="pt-2">
-          <button id="btn-save-settings" onclick="saveSettings()" 
-                  class="w-full h-11 bg-sky-500 hover:bg-sky-400 active:scale-[0.98] text-slate-950 font-bold text-xs rounded-xl flex items-center justify-center space-x-2 shadow-lg shadow-sky-500/20 transition-all duration-150">
-            <span class="material-symbols-outlined text-[18px]">cloud_upload</span>
+        <div style="padding-top:4px;">
+          <button type="button" id="btn-save-settings" onclick="saveSettings()" class="btn-primary flex-center row-space-sm" style="height:44px; font-size:12.5px;">
+            <span class="icon-wrap" data-icon="cloud_upload" data-size="18"></span>
             <span>Simpan &amp; Hubungkan Perangkat</span>
           </button>
         </div>
       </div>
 
-      <button onclick="closeSettings()" 
-              class="w-full py-2.5 text-xs text-slate-400 hover:text-white transition-all font-medium">
-        Batal / Kembali ke Dashboard
-      </button>
+      <button type="button" onclick="closeSettings()" class="btn-link">Batal / Kembali ke Dashboard</button>
     </div>
 
   </div>
@@ -314,143 +1014,204 @@
   <!-- ======================================================== -->
   <!-- MODAL: EDIT NOMOR ASSET TAG                              -->
   <!-- ======================================================== -->
-  <div id="modal-edit-tag" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
-    <div class="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-5 space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between border-b border-slate-800 pb-3">
-        <div class="flex items-center space-x-2">
-          <span class="material-symbols-outlined text-emerald-400 text-[20px]">edit</span>
-          <h3 class="text-sm font-bold text-white">Ubah Nomor Asset (TAG)</h3>
+  <div id="modal-edit-tag" class="modal-backdrop flex-center hidden">
+    <div class="modal-card stack-lg">
+      <div class="flex-between modal-head">
+        <div class="flex-row row-space-sm">
+          <span class="icon-wrap text-emerald" data-icon="edit" data-size="20"></span>
+          <h3 class="modal-title">Ubah Nomor Asset (TAG)</h3>
         </div>
-        <button onclick="closeEditTagModal()" class="text-slate-400 hover:text-white text-lg">✕</button>
+        <button type="button" onclick="closeEditTagModal()" class="btn-close-x">✕</button>
       </div>
 
-      <div class="space-y-1.5">
-        <label class="text-xs text-slate-300 font-medium">Nomor Asset Baru:</label>
-        <input type="text" id="modal-input-tag" value="" 
-               class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs font-mono font-bold text-emerald-400 outline-none focus:border-emerald-500 uppercase" 
-               placeholder="Contoh: AST-2026-090" />
-        <p class="text-[10px] text-slate-500">Nomor tag akan otomatis disinkronkan ke Web Portal.</p>
+      <div class="stack-xs">
+        <label class="field-label">Nomor Asset Baru:</label>
+        <input type="text" id="modal-input-tag" value="" class="input-dark mono input-tag-green" placeholder="Contoh: AST-2026-090" />
+        <p class="field-hint">Nomor tag akan otomatis disinkronkan ke Web Portal.</p>
       </div>
 
-      <div class="flex space-x-2 pt-2">
-        <button onclick="closeEditTagModal()" class="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs rounded-xl">
-          Batal
-        </button>
-        <button onclick="saveModalTag()" class="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded-xl shadow-lg shadow-emerald-900/30">
-          Simpan TAG
-        </button>
+      <div class="btn-row">
+        <button type="button" onclick="closeEditTagModal()" class="btn-cancel">Batal</button>
+        <button type="button" onclick="saveModalTag()" class="btn-confirm">Simpan TAG</button>
       </div>
     </div>
   </div>
 
   <!-- ======================================================== -->
-  <!-- VIEW 3: FULLSCREEN LOCKDOWN (REMOTE COMMAND IT ONLY)     -->
+  <!-- VIEW 3: FULLSCREEN LOCKDOWN                              -->
   <!-- ======================================================== -->
-  <div id="view-lockdown" class="fixed inset-0 bg-red-950 z-50 flex flex-col p-6 items-center justify-between text-white hidden overflow-y-auto">
-    <div class="w-full text-center space-y-2 pt-4">
-      <div class="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-red-900/80 border border-red-500 text-red-200 text-xs font-mono font-bold animate-pulse">
-        <span>⚠️ SEC-LEVEL 1 LOCKDOWN ACTIVATED</span>
+  <div id="view-lockdown" class="hidden">
+    <div style="width:100%; text-align:center; padding-top:12px;" class="stack-sm">
+      <div class="lock-badge mono animate-pulse">
+        <span>⚠ SEC-LEVEL 1 LOCKDOWN ACTIVATED</span>
       </div>
-      <div class="w-16 h-16 rounded-full bg-red-900/40 border-2 border-red-500 flex items-center justify-center mx-auto my-2 shadow-[0_0_25px_rgba(239,68,68,0.5)]">
-        <span class="material-symbols-outlined text-[36px] text-red-400" style="font-variation-settings: 'FILL' 1;">lock</span>
+      <div class="lock-circle flex-center">
+        <span class="icon-wrap" data-icon="lock" data-size="36"></span>
       </div>
-      <h1 class="font-display text-xl font-bold tracking-tight text-white">AKSES LAYAR DIKUNCI</h1>
-      <p class="text-xs text-red-200 max-w-xs mx-auto leading-relaxed">
+      <h1 style="margin:0; font-size:20px; font-weight:700;">AKSES LAYAR DIKUNCI</h1>
+      <p style="margin:6px auto 0 auto; font-size:12px; color:#fecaca; max-width:290px; line-height:1.5;">
         Perangkat ini dikelola oleh organisasi Anda. Hak akses dinonaktifkan sementara secara terpusat oleh Administrator IT.
       </p>
     </div>
 
-    <!-- PIN UNLOCK CARD -->
-    <div class="w-full max-w-sm bg-black/60 border border-red-700/80 rounded-2xl p-4 space-y-3 shadow-2xl backdrop-blur-sm my-3">
-      <div class="flex items-center space-x-2 text-xs font-semibold text-red-300">
-        <span class="material-symbols-outlined text-[18px]">key</span>
+    <div class="lock-card stack-md" style="margin:12px 0;">
+      <div class="flex-row row-space-sm" style="font-size:12px; font-weight:600; color:#fca5a5;">
+        <span class="icon-wrap" data-icon="key" data-size="18"></span>
         <span>Buka Kunci Layar (Otorisasi IT / PIN)</span>
       </div>
-      <div class="space-y-1.5">
-        <div class="relative flex items-center">
-          <input type="password" id="input-unlock-pin" placeholder="Masukkan PIN Unlock..."
-                 class="w-full bg-red-950/90 border border-red-700 rounded-xl px-3.5 py-2.5 pr-10 text-sm text-white placeholder-red-400/50 focus:outline-none focus:border-red-400 font-mono tracking-widest text-center"
+      <div class="stack-xs">
+        <div class="pin-wrap">
+          <input type="password" id="input-unlock-pin" placeholder="Masukkan PIN Unlock..." class="input-pin mono"
                  autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
-          <button type="button" onclick="togglePinVisibility()" class="absolute right-3 text-red-400 hover:text-white focus:outline-none">
-            <span id="pin-eye-icon" class="material-symbols-outlined text-[20px]">visibility</span>
+          <button type="button" onclick="togglePinVisibility()" class="btn-eye flex-center">
+            <span id="pin-eye-icon" class="icon-wrap" data-icon="visibility" data-size="20"></span>
           </button>
         </div>
-        <p id="unlock-error-msg" class="text-[11px] text-red-300 hidden text-center font-medium"></p>
+        <p id="unlock-error-msg" class="hidden" style="margin:0; font-size:11px; color:#fca5a5; text-align:center; font-weight:500;"></p>
       </div>
-      <button id="btn-submit-unlock" onclick="submitUnlockPin()" class="w-full py-2.5 bg-gradient-to-r from-red-600 to-rose-600 hover:from-red-500 hover:to-rose-500 active:scale-[0.98] text-white font-bold text-xs rounded-xl shadow-lg flex items-center justify-center space-x-2 transition-all">
-        <span class="material-symbols-outlined text-[18px]">lock_open</span>
+      <button type="button" id="btn-submit-unlock" onclick="submitUnlockPin()" class="btn-unlock flex-center row-space-sm">
+        <span class="icon-wrap" data-icon="lock_open" data-size="18"></span>
         <span id="btn-submit-unlock-text">Buka Kunci Layar</span>
       </button>
     </div>
 
-    <div class="w-full max-w-sm bg-black/40 border border-red-900/80 rounded-2xl p-3.5 text-xs space-y-1.5 font-mono mb-2">
-      <div class="flex justify-between">
-        <span class="text-red-300">Nomor Aset:</span>
-        <span id="lock-tag" class="text-amber-400 font-bold">-</span>
+    <div class="lock-info-card mono stack-xs">
+      <div class="flex-between">
+        <span style="color:#fca5a5;">Nomor Aset:</span>
+        <span id="lock-tag" class="text-amber" style="font-weight:700;">-</span>
       </div>
-      <div class="flex justify-between">
-        <span class="text-red-300">ID Perangkat:</span>
+      <div class="flex-between">
+        <span style="color:#fca5a5;">ID Perangkat:</span>
         <span id="lock-device-id" class="text-white">-</span>
       </div>
-      <div class="flex justify-between">
-        <span class="text-red-300">Koneksi Server:</span>
-        <span class="text-emerald-400">SYNC ACTIVE</span>
+      <div class="flex-between">
+        <span style="color:#fca5a5;">Koneksi Server:</span>
+        <span class="text-emerald">SYNC ACTIVE</span>
       </div>
     </div>
 
-    <div class="w-full max-w-sm space-y-2 pb-4">
-      <p class="text-[11px] text-red-200/80 text-center">
+    <div style="width:100%; max-width:380px; padding-bottom:12px;">
+      <p style="margin:0; font-size:11px; color:rgba(254, 202, 202, 0.85); text-align:center; line-height:1.45;">
         Hubungi Administrator IT atau Helpdesk organisasi Anda untuk mendapatkan PIN pembuka kunci.
       </p>
     </div>
   </div>
 
   <!-- TOAST NOTIFICATION -->
-  <div id="toast" class="fixed bottom-6 left-4 right-4 bg-slate-900 border border-slate-700 text-white text-xs px-4 py-3 rounded-xl shadow-2xl transition-all transform translate-y-24 opacity-0 pointer-events-none flex items-center space-x-2.5 z-50">
-    <span id="toast-icon">ℹ️</span>
-    <span id="toast-text" class="flex-1 font-medium">Notifikasi</span>
+  <div id="toast" class="flex-row row-space-md">
+    <span id="toast-icon"></span>
+    <span id="toast-text" style="flex:1; font-weight:500;">Notifikasi</span>
   </div>
 
   <script>
-    let cachedConfig = {};
+    var cachedConfig = {};
+    var selectedPolicyKey = null;
+    var activePoliciesCache = [];
+    var toastTimer = null;
 
-    function showToast(message, isSuccess = true) {
-      const toast = document.getElementById('toast');
-      const text = document.getElementById('toast-text');
-      const icon = document.getElementById('toast-icon');
-      text.textContent = message;
-      icon.textContent = isSuccess ? '✅' : '⚠️';
-      toast.classList.remove('translate-y-24', 'opacity-0');
-      toast.classList.add('translate-y-0', 'opacity-100');
-      setTimeout(() => {
-        toast.classList.add('translate-y-24', 'opacity-0');
-        toast.classList.remove('translate-y-0', 'opacity-100');
+    var ICON_BODIES = {
+      settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+      verified_user: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+      badge: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M15 9h3M15 13h3M6 16c.8-1.5 2-2 3-2s2.2.5 3 2"/>',
+      tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>',
+      edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>',
+      smartphone: '<rect x="6" y="2" width="12" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>',
+      check_circle: '<circle cx="12" cy="12" r="9"/><path d="M9 12l2 2 4-4"/>',
+      terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+      fingerprint: '<path d="M12 11a2 2 0 0 1 2 2c0 1.5-.5 3-1.5 4.5"/><path d="M8.5 8.5A6 6 0 0 1 18 13c0 2-.5 3.5-1.5 5"/><path d="M6 13c0-3.3 2.7-6 6-6"/><path d="M4.5 9.5A9 9 0 0 1 20 13"/><path d="M9 17c.5-1 .8-2.2.8-4a2.2 2.2 0 0 1 2.2-2.2"/>',
+      admin_panel_settings: '<path d="M12 2l7 3v5c0 4.5-3 8.5-7 10-4-1.5-7-5.5-7-10V5l7-3z"/><circle cx="12" cy="10" r="2"/><path d="M9.5 15c.6-1.2 1.5-1.8 2.5-1.8s1.9.6 2.5 1.8"/>',
+      security: '<path d="M12 2l8 3.5v6c0 5-3.4 9.3-8 10.5-4.6-1.2-8-5.5-8-10.5v-6L12 2z"/>',
+      verified: '<path d="M12 2l2.4 2.1 3.2-.2 1.2 3 2.8 1.6-.6 3.1 1.6 2.8-2.4 2.1.2 3.2-3 .8-1.6 2.8-3.1-.6L10 23l-2.4-2.1-3.2.2-1.2-3-2.8-1.6.6-3.1-1.6-2.8 2.4-2.1-.2-3.2 3-.8L6.2 2l3.1.6L12 2z"/><path d="M9 12l2 2 4-4"/>',
+      warning: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+      lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+      bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+      sync: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
+      arrow_back: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+      dns: '<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><circle cx="7" cy="7" r="1"/><circle cx="7" cy="17" r="1"/>',
+      key: '<circle cx="7.5" cy="14.5" r="3.5"/><path d="M10.5 12l9.5-9.5"/><path d="M17 5l2 2"/><path d="M14.5 7.5l2 2"/>',
+      label: '<path d="M3 6h12l6 6-6 6H3V6z"/>',
+      cloud_upload: '<path d="M18 17h1a4 4 0 0 0 .5-7.97A6 6 0 0 0 7.2 7.6 4.5 4.5 0 0 0 6.5 17H8"/><polyline points="12 12 12 21"/><polyline points="8.5 15.5 12 12 15.5 15.5"/>',
+      visibility: '<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>',
+      visibility_off: '<path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a21.8 21.8 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.94 10.94 0 0 1 12 4c7 0 11 7 11 7a21.8 21.8 0 0 1-3.17 4.49"/><line x1="1" y1="1" x2="23" y2="23"/>',
+      lock_open: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/>',
+      apk_document: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15l3-3 3 3"/><line x1="12" y1="12" x2="12" y2="18"/>',
+      app_blocking: '<rect x="5" y="2" width="14" height="20" rx="2"/><circle cx="12" cy="12" r="4"/><line x1="9.2" y1="9.2" x2="14.8" y2="14.8"/>',
+      shield_lock: '<path d="M12 2l8 3.5v6c0 5-3.4 9.3-8 10.5-4.6-1.2-8-5.5-8-10.5v-6L12 2z"/><rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11"/>',
+      no_photography: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="3.5"/><line x1="2" y1="2" x2="22" y2="22"/>',
+      usb_off: '<circle cx="10" cy="7" r="2"/><path d="M10 9v9"/><path d="M10 14l5-2v-2"/><path d="M10 16l-4-2v-2"/><line x1="3" y1="3" x2="21" y2="21"/>',
+      my_location: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/>',
+      folder_off: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="3" y1="3" x2="21" y2="21"/>',
+      screen_lock_portrait: '<rect x="5" y="2" width="14" height="20" rx="2"/><rect x="9" y="11" width="6" height="5" rx="1"/><path d="M10.5 11V9.5a1.5 1.5 0 0 1 3 0V11"/>',
+      policy: '<path d="M12 2l8 3.5v6c0 5-3.4 9.3-8 10.5-4.6-1.2-8-5.5-8-10.5v-6L12 2z"/><circle cx="12" cy="11" r="2.5"/><path d="M13.8 12.8l2 2"/>'
+    };
+
+    function renderIcon(name, className) {
+      var body = ICON_BODIES[name] || ICON_BODIES.policy;
+      var cls = 'svg-icon' + (className ? (' ' + className) : '');
+      return '<svg class="' + cls + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
+    }
+
+    function initStaticIcons() {
+      var nodes = document.querySelectorAll('[data-icon]');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var name = el.getAttribute('data-icon');
+        var sz = el.getAttribute('data-size') || '18';
+        el.innerHTML = renderIcon(name, 'svg-' + sz);
+      }
+    }
+
+    function showToast(message, isSuccess) {
+      if (typeof isSuccess === 'undefined') isSuccess = true;
+      var toast = document.getElementById('toast');
+      var text = document.getElementById('toast-text');
+      var icon = document.getElementById('toast-icon');
+      if (!toast || !text || !icon) return;
+
+      text.textContent = message || '';
+      icon.innerHTML = isSuccess
+        ? renderIcon('check_circle', 'svg-16 text-emerald')
+        : renderIcon('warning', 'svg-16 text-amber');
+
+      toast.classList.add('toast-visible');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function() {
+        toast.classList.remove('toast-visible');
       }, 3500);
     }
 
     function openSettings() {
-      document.getElementById('view-dashboard').classList.add('hidden');
-      document.getElementById('view-settings').classList.remove('hidden');
+      var dash = document.getElementById('view-dashboard');
+      var setv = document.getElementById('view-settings');
+      if (dash) dash.classList.add('hidden');
+      if (setv) setv.classList.remove('hidden');
     }
 
     function closeSettings() {
-      document.getElementById('view-settings').classList.add('hidden');
-      document.getElementById('view-dashboard').classList.remove('hidden');
+      var dash = document.getElementById('view-dashboard');
+      var setv = document.getElementById('view-settings');
+      if (setv) setv.classList.add('hidden');
+      if (dash) dash.classList.remove('hidden');
     }
 
     function openEditTagModal() {
-      const current = document.getElementById('display-asset-tag').textContent.trim();
-      document.getElementById('modal-input-tag').value = (current !== '-') ? current : '';
-      document.getElementById('modal-edit-tag').classList.remove('hidden');
-      document.getElementById('modal-input-tag').focus();
+      var tagEl = document.getElementById('display-asset-tag');
+      var input = document.getElementById('modal-input-tag');
+      var modal = document.getElementById('modal-edit-tag');
+      var current = tagEl ? tagEl.textContent.trim() : '-';
+      if (input) input.value = (current !== '-') ? current : '';
+      if (modal) modal.classList.remove('hidden');
+      if (input) input.focus();
     }
 
     function closeEditTagModal() {
-      document.getElementById('modal-edit-tag').classList.add('hidden');
+      var modal = document.getElementById('modal-edit-tag');
+      if (modal) modal.classList.add('hidden');
     }
 
     function saveModalTag() {
-      const tag = document.getElementById('modal-input-tag').value.trim();
+      var input = document.getElementById('modal-input-tag');
+      var tag = input ? input.value.trim() : '';
       if (!tag) {
         showToast('Nomor Asset TAG wajib diisi!', false);
         return;
@@ -464,12 +1225,11 @@
     function loadConfig() {
       if (window.AndroidBridge && typeof window.AndroidBridge.getAgentConfig === 'function') {
         try {
-          const cfg = JSON.parse(window.AndroidBridge.getAgentConfig());
+          var cfg = JSON.parse(window.AndroidBridge.getAgentConfig());
           cachedConfig = cfg;
 
-          // Header
           if (cfg.model) {
-            document.getElementById('header-device-info').textContent = cfg.model + " - v" + (cfg.version || "2.4.10");
+            document.getElementById('header-device-info').textContent = cfg.model + ' - v' + (cfg.version || '2.4.11');
             document.getElementById('display-device-model').textContent = cfg.model;
           }
           if (cfg.androidVersion) {
@@ -489,102 +1249,99 @@
             document.getElementById('lock-tag').textContent = '-';
           }
           document.getElementById('settings-server-url').value = cfg.serverUrl || '';
-          const tokenEl = document.getElementById('settings-token');
+          var tokenEl = document.getElementById('settings-token');
           if (tokenEl) tokenEl.value = cfg.token || '';
 
-          // Admin / Owner Status & Camera Policy Observed State
           updateAdminBadge(cfg.isAdminActive, cfg.isOwnerActive);
           updatePolicyStatus(cfg.policyStatus, cfg.isAdminActive, cfg.isOwnerActive);
 
-          // Lock screen status
           if (cfg.isLocked) {
             setLockdownMode(true);
           }
 
-          // Dynamic Badge & Real Telemetry Status
-          const badgeEnrolled = document.getElementById('badge-enrolled');
-          const heroTitle = document.getElementById('hero-title');
-          const heroDesc = document.getElementById('hero-desc');
-          const heroHeartbeat = document.getElementById('hero-heartbeat-text');
-          const heroHeartbeatDot = document.getElementById('hero-heartbeat-dot');
-          const statusPillDot = document.getElementById('status-pill-dot');
-          const statusPillText = document.getElementById('status-pill-text');
+          var badgeEnrolled = document.getElementById('badge-enrolled');
+          var heroTitle = document.getElementById('hero-title');
+          var heroDesc = document.getElementById('hero-desc');
+          var heroHeartbeat = document.getElementById('hero-heartbeat-text');
+          var heroHeartbeatDot = document.getElementById('hero-heartbeat-dot');
+          var statusPillDot = document.getElementById('status-pill-dot');
+          var statusPillText = document.getElementById('status-pill-text');
 
-          const intervalSec = Math.max(15, Number(cfg.heartbeatIntervalSec) || 60);
-          const lastSuccessMs = Number(cfg.lastHeartbeatSuccessMs) || 0;
-          const staleWindowMs = Math.max(180, intervalSec * 2.5) * 1000;
-          const isOnline = lastSuccessMs > 0 && (Date.now() - lastSuccessMs) <= staleWindowMs;
+          var intervalSec = Math.max(15, Number(cfg.heartbeatIntervalSec) || 60);
+          var lastSuccessMs = Number(cfg.lastHeartbeatSuccessMs) || 0;
+          var staleWindowMs = Math.max(180, intervalSec * 2.5) * 1000;
+          var isOnline = lastSuccessMs > 0 && (Date.now() - lastSuccessMs) <= staleWindowMs;
 
           if (cfg.isEnrolled && cfg.assetTag) {
             if (badgeEnrolled) {
-              badgeEnrolled.textContent = "REGISTERED";
-              badgeEnrolled.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800";
+              badgeEnrolled.textContent = 'REGISTERED';
+              badgeEnrolled.className = 'mono badge-pill badge-sky';
             }
             if (isOnline) {
-              if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-emerald-400 animate-pulse";
+              if (statusPillDot) statusPillDot.className = 'dot dot-ok animate-pulse';
               if (statusPillText) {
-                statusPillText.textContent = "PR-AGENT : ONLINE";
-                statusPillText.className = "font-mono text-[10px] font-semibold text-emerald-300";
+                statusPillText.textContent = 'PR-AGENT : ONLINE';
+                statusPillText.className = 'mono status-pill-text text-emerald-light';
               }
-              if (heroTitle) heroTitle.textContent = "PERANGKAT TERLINDUNGI";
-              if (heroDesc) heroDesc.textContent = "Detak jantung aktif terhubung ke server endpoint SecOps.";
+              if (heroTitle) heroTitle.textContent = 'PERANGKAT TERLINDUNGI';
+              if (heroDesc) heroDesc.textContent = 'Detak jantung aktif terhubung ke server endpoint SecOps.';
               if (heroHeartbeatDot) {
-                heroHeartbeatDot.innerHTML = '<span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span><span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>';
+                heroHeartbeatDot.innerHTML = '<span class="ping-ring"></span><span class="dot dot-ok" style="position:relative;"></span>';
               }
               if (heroHeartbeat) {
-                heroHeartbeat.textContent = "Heartbeat " + intervalSec + " detik (Aktif)";
-                heroHeartbeat.className = "font-mono text-[10px] font-semibold text-emerald-300";
+                heroHeartbeat.textContent = 'Heartbeat ' + intervalSec + ' detik (Aktif)';
+                heroHeartbeat.className = 'mono heartbeat-text text-emerald-light';
               }
             } else if (lastSuccessMs === 0) {
-              if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-amber-400";
+              if (statusPillDot) statusPillDot.className = 'dot dot-warn';
               if (statusPillText) {
-                statusPillText.textContent = "PR-AGENT : MENUNGGU";
-                statusPillText.className = "font-mono text-[10px] font-semibold text-amber-300";
+                statusPillText.textContent = 'PR-AGENT : MENUNGGU';
+                statusPillText.className = 'mono status-pill-text text-amber-light';
               }
-              if (heroTitle) heroTitle.textContent = "MENUNGGU SINKRONISASI";
-              if (heroDesc) heroDesc.textContent = "Perangkat terdaftar; menunggu konfirmasi heartbeat pertama dari server.";
+              if (heroTitle) heroTitle.textContent = 'MENUNGGU SINKRONISASI';
+              if (heroDesc) heroDesc.textContent = 'Perangkat terdaftar; menunggu konfirmasi heartbeat pertama dari server.';
               if (heroHeartbeatDot) {
-                heroHeartbeatDot.innerHTML = '<span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>';
+                heroHeartbeatDot.innerHTML = '<span class="dot dot-warn"></span>';
               }
               if (heroHeartbeat) {
-                heroHeartbeat.textContent = "Menunggu Sinkronisasi...";
-                heroHeartbeat.className = "font-mono text-[10px] font-semibold text-amber-300";
+                heroHeartbeat.textContent = 'Menunggu Sinkronisasi...';
+                heroHeartbeat.className = 'mono heartbeat-text text-amber-light';
               }
             } else {
-              if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-red-400";
+              if (statusPillDot) statusPillDot.className = 'dot dot-err';
               if (statusPillText) {
-                statusPillText.textContent = "PR-AGENT : OFFLINE";
-                statusPillText.className = "font-mono text-[10px] font-semibold text-red-300";
+                statusPillText.textContent = 'PR-AGENT : OFFLINE';
+                statusPillText.className = 'mono status-pill-text text-red';
               }
-              if (heroTitle) heroTitle.textContent = "SINKRONISASI TERTUNDA";
-              if (heroDesc) heroDesc.textContent = "Belum menerima balasan server dalam batas waktu interval heartbeat.";
+              if (heroTitle) heroTitle.textContent = 'SINKRONISASI TERTUNDA';
+              if (heroDesc) heroDesc.textContent = 'Belum menerima balasan server dalam batas waktu interval heartbeat.';
               if (heroHeartbeatDot) {
-                heroHeartbeatDot.innerHTML = '<span class="relative inline-flex rounded-full h-2 w-2 bg-red-400"></span>';
+                heroHeartbeatDot.innerHTML = '<span class="dot dot-err"></span>';
               }
               if (heroHeartbeat) {
-                heroHeartbeat.textContent = "Sinkronisasi Tertunda";
-                heroHeartbeat.className = "font-mono text-[10px] font-semibold text-red-300";
+                heroHeartbeat.textContent = 'Sinkronisasi Tertunda';
+                heroHeartbeat.className = 'mono heartbeat-text text-red';
               }
             }
             closeSettings();
           } else {
-            if (statusPillDot) statusPillDot.className = "w-2 h-2 rounded-full bg-slate-400";
+            if (statusPillDot) statusPillDot.className = 'dot dot-muted';
             if (statusPillText) {
-              statusPillText.textContent = "PR-AGENT : OFFLINE";
-              statusPillText.className = "font-mono text-[10px] font-semibold text-slate-300";
+              statusPillText.textContent = 'PR-AGENT : OFFLINE';
+              statusPillText.className = 'mono status-pill-text text-muted';
             }
             if (badgeEnrolled) {
-              badgeEnrolled.textContent = "BELUM TERDAFTAR";
-              badgeEnrolled.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800";
+              badgeEnrolled.textContent = 'BELUM TERDAFTAR';
+              badgeEnrolled.className = 'mono badge-pill badge-amber';
             }
-            if (heroTitle) heroTitle.textContent = "BELUM TERHUBUNG";
-            if (heroDesc) heroDesc.textContent = "Perangkat belum terdaftar. Masukkan URL dan Nomor Asset di Pengaturan.";
+            if (heroTitle) heroTitle.textContent = 'BELUM TERHUBUNG';
+            if (heroDesc) heroDesc.textContent = 'Perangkat belum terdaftar. Masukkan URL dan Nomor Asset di Pengaturan.';
             if (heroHeartbeatDot) {
-              heroHeartbeatDot.innerHTML = '<span class="relative inline-flex rounded-full h-2 w-2 bg-amber-400"></span>';
+              heroHeartbeatDot.innerHTML = '<span class="dot dot-warn"></span>';
             }
             if (heroHeartbeat) {
-              heroHeartbeat.textContent = "Offline (Menunggu Pendaftaran)";
-              heroHeartbeat.className = "font-mono text-[10px] font-semibold text-amber-300";
+              heroHeartbeat.textContent = 'Offline (Menunggu Pendaftaran)';
+              heroHeartbeat.className = 'mono heartbeat-text text-amber-light';
             }
             openSettings();
           }
@@ -593,31 +1350,31 @@
     }
 
     function updateAdminBadge(isAdmin, isOwner) {
-      const pill = document.getElementById('admin-status-pill');
-      const btn = document.getElementById('btn-admin-activate');
+      var pill = document.getElementById('admin-status-pill');
+      var btn = document.getElementById('btn-admin-activate');
       if (!pill || !btn) return;
       if (isOwner) {
-        pill.textContent = "DEVICE OWNER (KEBAL HAPUS)";
-        pill.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-700";
-        btn.innerHTML = "<span class='material-symbols-outlined text-[16px]'>verified</span><span>Proteksi Tertinggi (Device Owner) Aktif</span>";
+        pill.textContent = 'DEVICE OWNER (KEBAL HAPUS)';
+        pill.className = 'mono badge-pill badge-purple';
+        btn.innerHTML = '<span class="icon-wrap">' + renderIcon('verified', 'svg-16') + '</span><span>Proteksi Tertinggi (Device Owner) Aktif</span>';
         btn.disabled = true;
-        btn.className = "w-full py-2.5 bg-purple-950/50 text-purple-300 border border-purple-800/60 font-semibold text-xs rounded-xl flex items-center justify-center space-x-2 opacity-80 cursor-default";
+        btn.className = 'btn-admin btn-admin-owner flex-center row-space-sm';
       } else if (isAdmin) {
-        pill.textContent = "DEVICE ADMIN (TERBATAS)";
-        pill.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700";
-        btn.innerHTML = "<span class='material-symbols-outlined text-[16px]'>warning</span><span>Device Admin Aktif (Butuh Device Owner)</span>";
+        pill.textContent = 'DEVICE ADMIN (TERBATAS)';
+        pill.className = 'mono badge-pill badge-amber';
+        btn.innerHTML = '<span class="icon-wrap">' + renderIcon('warning', 'svg-16') + '</span><span>Device Admin Aktif (Butuh Device Owner)</span>';
         btn.disabled = true;
-        btn.className = "w-full py-2.5 bg-amber-950/40 text-amber-300 border border-amber-800/60 font-semibold text-xs rounded-xl flex items-center justify-center space-x-2 opacity-90 cursor-default";
+        btn.className = 'btn-admin btn-admin-limited flex-center row-space-sm';
       } else {
-        pill.textContent = "BELUM AKTIF / APLIKASI BIASA";
-        pill.className = "font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-slate-800 text-emerald-300 border border-emerald-700/60";
-        btn.innerHTML = "<span class='material-symbols-outlined text-[16px]'>security</span><span>Aktifkan Proteksi Device Admin</span>";
+        pill.textContent = 'BELUM AKTIF / APLIKASI BIASA';
+        pill.className = 'mono badge-pill badge-emerald';
+        btn.innerHTML = '<span class="icon-wrap">' + renderIcon('security', 'svg-16') + '</span><span>Aktifkan Proteksi Device Admin</span>';
         btn.disabled = false;
-        btn.className = "w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-sky-300 border border-sky-800/60 font-semibold text-xs rounded-xl flex items-center justify-center space-x-2 transition-all cursor-pointer";
+        btn.className = 'btn-admin btn-admin-default flex-center row-space-sm';
       }
     }
 
-    const POLICY_ICONS = {
+    var POLICY_ICONS = {
       block_unknown_sources: 'apk_document',
       block_app_installs: 'app_blocking',
       block_app_uninstalls: 'shield_lock',
@@ -628,11 +1385,16 @@
       warning_screen: 'screen_lock_portrait'
     };
 
-    let selectedPolicyKey = null;
-    let activePoliciesCache = [];
+    function findPolicyByKey(list, key) {
+      if (!list || !key) return null;
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].key === key) return list[i];
+      }
+      return null;
+    }
 
     function renderPolicyDetailNote(policy) {
-      const detailEl = document.getElementById('policy-detail-note');
+      var detailEl = document.getElementById('policy-detail-note');
       if (!detailEl) return;
 
       if (!policy) {
@@ -641,31 +1403,32 @@
         return;
       }
 
-      const label = policy.label || policy.key;
-      const isCompliant = policy.compliant !== false;
+      var label = policy.label || policy.key;
+      var isCompliant = policy.compliant !== false;
 
       detailEl.textContent = '';
-      const titleSpan = document.createElement('span');
-      titleSpan.className = 'font-semibold text-white';
+      var titleSpan = document.createElement('span');
+      titleSpan.style.fontWeight = '600';
+      titleSpan.style.color = '#ffffff';
       titleSpan.textContent = label;
       detailEl.appendChild(titleSpan);
 
-      const sep = document.createTextNode(' · ');
-      detailEl.appendChild(sep);
+      detailEl.appendChild(document.createTextNode(' \u00b7 '));
 
-      const statusSpan = document.createElement('span');
+      var statusSpan = document.createElement('span');
+      statusSpan.style.fontWeight = '600';
       if (!isCompliant) {
-        detailEl.className = 'text-[11px] bg-amber-950/50 border border-amber-700/60 text-amber-200 rounded-xl px-3 py-1.5 leading-snug';
-        statusSpan.className = 'font-semibold text-amber-300';
-        const reason = (policy.reason || policy.evidence || 'Kebijakan belum sesuai target').trim();
-        statusSpan.textContent = 'Drifted — ' + reason;
+        detailEl.className = 'detail-note detail-note-amber';
+        statusSpan.style.color = '#fcd34d';
+        var reason = (policy.reason || policy.evidence || 'Kebijakan belum sesuai target').trim();
+        statusSpan.textContent = 'Drifted \u2014 ' + reason;
       } else if (policy.key === 'force_gps') {
-        detailEl.className = 'text-[11px] bg-emerald-950/40 border border-emerald-700/50 text-emerald-200 rounded-xl px-3 py-1.5 leading-snug';
-        statusSpan.className = 'font-semibold text-emerald-300';
+        detailEl.className = 'detail-note detail-note-green';
+        statusSpan.style.color = '#6ee7b7';
         statusSpan.textContent = 'Aktif';
       } else {
-        detailEl.className = 'text-[11px] bg-red-950/40 border border-red-700/50 text-red-200 rounded-xl px-3 py-1.5 leading-snug';
-        statusSpan.className = 'font-semibold text-red-300';
+        detailEl.className = 'detail-note detail-note-red';
+        statusSpan.style.color = '#fca5a5';
         statusSpan.textContent = 'Aktif';
       }
       detailEl.appendChild(statusSpan);
@@ -674,28 +1437,30 @@
 
     function selectPolicyTile(key) {
       selectedPolicyKey = (selectedPolicyKey === key) ? null : key;
-      const grid = document.getElementById('policy-active-grid');
+      var grid = document.getElementById('policy-active-grid');
       if (grid) {
-        const buttons = grid.querySelectorAll('button[data-policy-key]');
-        buttons.forEach((btn) => {
-          const isSelected = btn.getAttribute('data-policy-key') === selectedPolicyKey;
-          btn.classList.toggle('ring-1', isSelected);
-          btn.classList.toggle('ring-white/60', isSelected);
-        });
+        var buttons = grid.querySelectorAll('button[data-policy-key]');
+        for (var i = 0; i < buttons.length; i++) {
+          var btn = buttons[i];
+          var isSelected = btn.getAttribute('data-policy-key') === selectedPolicyKey;
+          if (isSelected) {
+            btn.classList.add('policy-tile-selected');
+          } else {
+            btn.classList.remove('policy-tile-selected');
+          }
+        }
       }
-      const match = selectedPolicyKey
-        ? activePoliciesCache.find((p) => p.key === selectedPolicyKey)
-        : null;
+      var match = selectedPolicyKey ? findPolicyByKey(activePoliciesCache, selectedPolicyKey) : null;
       renderPolicyDetailNote(match);
     }
 
     function updatePolicyStatus(policyStatus, isAdmin, isOwner) {
-      const grid = document.getElementById('policy-active-grid');
-      const reasonEl = document.getElementById('policy-camera-reason');
+      var grid = document.getElementById('policy-active-grid');
+      var reasonEl = document.getElementById('policy-camera-reason');
       if (!grid || !reasonEl) return;
 
-      const ps = policyStatus || {};
-      let policies = Array.isArray(ps.policies) ? ps.policies : [];
+      var ps = policyStatus || {};
+      var policies = Array.isArray(ps.policies) ? ps.policies : [];
       if (policies.length === 0 && (ps.cameraDesired === 'blocked' || ps.cameraObserved === 'blocked')) {
         policies = [{
           key: 'block_camera',
@@ -708,7 +1473,13 @@
         }];
       }
 
-      const activePolicies = policies.filter((p) => p && (p.desiredActive === true || p.observedActive === true));
+      var activePolicies = [];
+      for (var i = 0; i < policies.length; i++) {
+        var pol = policies[i];
+        if (pol && (pol.desiredActive === true || pol.observedActive === true)) {
+          activePolicies.push(pol);
+        }
+      }
       activePoliciesCache = activePolicies;
 
       grid.innerHTML = '';
@@ -718,70 +1489,79 @@
         renderPolicyDetailNote(null);
       } else {
         grid.classList.remove('hidden');
-        activePolicies.forEach((p) => {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.setAttribute('data-policy-key', p.key);
-          btn.title = p.label || p.key;
-          btn.setAttribute('aria-label', p.label || p.key);
+        for (var j = 0; j < activePolicies.length; j++) {
+          (function(p) {
+            var cell = document.createElement('div');
+            cell.className = 'policy-cell';
 
-          const isCompliant = p.compliant !== false;
-          let colorClass = 'bg-red-950/60 border-red-700/60 text-red-300';
-          if (!isCompliant) {
-            colorClass = 'bg-amber-950/60 border-amber-700/60 text-amber-300';
-          } else if (p.key === 'force_gps' && p.observedActive) {
-            colorClass = 'bg-emerald-950/60 border-emerald-700/60 text-emerald-300';
-          }
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.setAttribute('data-policy-key', p.key);
+            btn.title = p.label || p.key;
+            btn.setAttribute('aria-label', p.label || p.key);
 
-          const selectedClass = (selectedPolicyKey === p.key) ? ' ring-1 ring-white/60' : '';
-          btn.className = 'h-9 rounded-xl border flex items-center justify-center relative transition-all active:scale-95 cursor-pointer ' + colorClass + selectedClass;
+            var isCompliant = p.compliant !== false;
+            var colorClass = 'policy-tile-red';
+            if (!isCompliant) {
+              colorClass = 'policy-tile-amber';
+            } else if (p.key === 'force_gps' && p.observedActive) {
+              colorClass = 'policy-tile-green';
+            }
 
-          const iconSpan = document.createElement('span');
-          iconSpan.className = 'material-symbols-outlined text-[18px] leading-none';
-          iconSpan.textContent = POLICY_ICONS[p.key] || 'policy';
-          btn.appendChild(iconSpan);
+            var selectedClass = (selectedPolicyKey === p.key) ? ' policy-tile-selected' : '';
+            btn.className = 'policy-tile flex-center ' + colorClass + selectedClass;
+            btn.innerHTML = renderIcon(POLICY_ICONS[p.key] || 'policy', 'svg-18');
 
-          if (!isCompliant) {
-            const dot = document.createElement('span');
-            dot.className = 'absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-400';
-            btn.appendChild(dot);
-          }
+            if (!isCompliant) {
+              var dot = document.createElement('span');
+              dot.className = 'policy-drift-dot';
+              btn.appendChild(dot);
+            }
 
-          btn.addEventListener('click', () => selectPolicyTile(p.key));
-          grid.appendChild(btn);
-        });
+            btn.addEventListener('click', function() { selectPolicyTile(p.key); });
+            cell.appendChild(btn);
+            grid.appendChild(cell);
+          })(activePolicies[j]);
+        }
 
-        const selectedMatch = selectedPolicyKey
-          ? activePolicies.find((p) => p.key === selectedPolicyKey)
-          : null;
+        var selectedMatch = selectedPolicyKey ? findPolicyByKey(activePolicies, selectedPolicyKey) : null;
         if (!selectedMatch) {
           selectedPolicyKey = null;
         }
         renderPolicyDetailNote(selectedMatch);
       }
 
-      const driftedPolicies = activePolicies.filter((p) => p.compliant === false);
-      reasonEl.className = "text-[11px] text-amber-300 bg-amber-950/40 border border-amber-700/50 rounded-xl px-3 py-2 hidden leading-relaxed";
+      var firstDrift = null;
+      for (var k = 0; k < activePolicies.length; k++) {
+        if (activePolicies[k].compliant === false) {
+          firstDrift = activePolicies[k];
+          break;
+        }
+      }
 
-      if (driftedPolicies.length > 0) {
-        const firstDrift = driftedPolicies[0];
-        reasonEl.textContent = firstDrift.reason || firstDrift.evidence || "Sebagian kebijakan MDM belum dapat ditegakkan karena perangkat belum berstatus Device Owner.";
+      reasonEl.className = 'reason-box hidden';
+      if (firstDrift) {
+        reasonEl.textContent = firstDrift.reason || firstDrift.evidence || 'Sebagian kebijakan MDM belum dapat ditegakkan karena perangkat belum berstatus Device Owner.';
         reasonEl.classList.remove('hidden');
       } else if (!isOwner && isAdmin) {
-        reasonEl.textContent = "Mode Device Admin terbatas: kebijakan MDM Android 10+ membutuhkan provisioning Device Owner.";
+        reasonEl.textContent = 'Mode Device Admin terbatas: kebijakan MDM Android 10+ membutuhkan provisioning Device Owner.';
         reasonEl.classList.remove('hidden');
       } else if (!isOwner && !isAdmin && activePolicies.length === 0) {
-        reasonEl.className = "text-[11px] text-emerald-300 bg-emerald-950/30 border border-emerald-700/50 rounded-xl px-3 py-2 leading-relaxed";
-        reasonEl.textContent = "Aplikasi berjalan sebagai aplikasi biasa (non-MDM) dan siap di-uninstall langsung melalui Pengaturan HP atau ADB.";
+        reasonEl.className = 'reason-box reason-box-ok';
+        reasonEl.textContent = 'Aplikasi berjalan sebagai aplikasi biasa (non-MDM) dan siap di-uninstall langsung melalui Pengaturan HP atau ADB.';
       } else {
         reasonEl.classList.add('hidden');
       }
     }
 
     function saveSettings() {
-      const serverUrl = document.getElementById('settings-server-url').value.trim();
-      const token = (document.getElementById('settings-token')?.value || '').trim();
-      const tag = document.getElementById('settings-tag').value.trim();
+      var serverEl = document.getElementById('settings-server-url');
+      var tokenEl = document.getElementById('settings-token');
+      var tagEl = document.getElementById('settings-tag');
+
+      var serverUrl = (serverEl ? serverEl.value : '').trim();
+      var token = (tokenEl ? tokenEl.value : '').trim();
+      var tag = (tagEl ? tagEl.value : '').trim();
 
       if (!serverUrl) {
         showToast('URL Endpoint Server wajib diisi!', false);
@@ -796,20 +1576,23 @@
         return;
       }
 
-      const btn = document.getElementById('btn-save-settings');
-      btn.disabled = true;
-      btn.innerHTML = "<span class='material-symbols-outlined text-[19px] animate-spin'>sync</span><span>Menghubungkan ke Server...</span>";
+      var btn = document.getElementById('btn-save-settings');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<span class="icon-wrap animate-spin">' + renderIcon('sync', 'svg-19') + '</span><span>Menghubungkan ke Server...</span>';
+      }
 
       if (window.AndroidBridge && typeof window.AndroidBridge.enroll === 'function') {
         window.AndroidBridge.enroll(serverUrl, token, tag);
       }
     }
 
-    // Java Callback: onEnrollComplete
     window.onEnrollComplete = function(success, message) {
-      const btn = document.getElementById('btn-save-settings');
-      btn.disabled = false;
-      btn.innerHTML = "<span class='material-symbols-outlined text-[19px]'>cloud_upload</span><span>Hubungkan & Daftarkan Perangkat</span>";
+      var btn = document.getElementById('btn-save-settings');
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = '<span class="icon-wrap">' + renderIcon('cloud_upload', 'svg-19') + '</span><span>Hubungkan &amp; Daftarkan Perangkat</span>';
+      }
 
       showToast(message, success);
       if (success) {
@@ -818,60 +1601,55 @@
       }
     };
 
-    // Sync Now
     function syncNow() {
-      const btn = document.getElementById('sync-btn');
-      const icon = document.getElementById('sync-icon');
-      const text = document.getElementById('sync-text');
+      var btn = document.getElementById('sync-btn');
+      var icon = document.getElementById('sync-icon');
+      var text = document.getElementById('sync-text');
 
-      btn.disabled = true;
-      icon.classList.add('animate-spin');
-      text.textContent = "Menghubungkan ke Server...";
+      if (btn) btn.disabled = true;
+      if (icon) icon.classList.add('animate-spin');
+      if (text) text.textContent = 'Menghubungkan ke Server...';
 
       if (window.AndroidBridge && typeof window.AndroidBridge.syncNow === 'function') {
         window.AndroidBridge.syncNow();
       }
     }
 
-    // Java Callback: onSyncComplete
     window.onSyncComplete = function(success, message) {
-      const btn = document.getElementById('sync-btn');
-      const icon = document.getElementById('sync-icon');
-      const text = document.getElementById('sync-text');
+      var btn = document.getElementById('sync-btn');
+      var icon = document.getElementById('sync-icon');
+      var text = document.getElementById('sync-text');
 
-      btn.disabled = false;
-      icon.classList.remove('animate-spin');
-      text.textContent = "Sinkronkan Sekarang";
+      if (btn) btn.disabled = false;
+      if (icon) icon.classList.remove('animate-spin');
+      if (text) text.textContent = 'Sinkronkan Sekarang';
 
       showToast(message, success);
       loadConfig();
     };
 
-    // Java Callback: onSaveTagComplete
     window.onSaveTagComplete = function(success, message) {
       showToast(message, success);
       loadConfig();
     };
 
-    // Request Admin
     function requestAdmin() {
       if (window.AndroidBridge && typeof window.AndroidBridge.requestDeviceAdmin === 'function') {
         window.AndroidBridge.requestDeviceAdmin();
       }
     }
 
-    // Lockdown Mode (Remote IT Command only)
     window.setLockdownMode = function(isLocked) {
-      const lockView = document.getElementById('view-lockdown');
+      var lockView = document.getElementById('view-lockdown');
       if (!lockView) return;
       if (isLocked) {
         lockView.classList.remove('hidden');
-        const input = document.getElementById('input-unlock-pin');
+        var input = document.getElementById('input-unlock-pin');
         if (input) {
           input.value = '';
-          setTimeout(() => input.focus(), 300);
+          setTimeout(function() { input.focus(); }, 300);
         }
-        const err = document.getElementById('unlock-error-msg');
+        var err = document.getElementById('unlock-error-msg');
         if (err) err.classList.add('hidden');
       } else {
         lockView.classList.add('hidden');
@@ -879,29 +1657,29 @@
     };
 
     function togglePinVisibility() {
-      const input = document.getElementById('input-unlock-pin');
-      const icon = document.getElementById('pin-eye-icon');
+      var input = document.getElementById('input-unlock-pin');
+      var icon = document.getElementById('pin-eye-icon');
       if (!input || !icon) return;
       if (input.type === 'password') {
         input.type = 'text';
-        icon.innerText = 'visibility_off';
+        icon.innerHTML = renderIcon('visibility_off', 'svg-20');
       } else {
         input.type = 'password';
-        icon.innerText = 'visibility';
+        icon.innerHTML = renderIcon('visibility', 'svg-20');
       }
     }
 
     function submitUnlockPin() {
-      const input = document.getElementById('input-unlock-pin');
-      const errorMsg = document.getElementById('unlock-error-msg');
-      const btn = document.getElementById('btn-submit-unlock');
-      const btnText = document.getElementById('btn-submit-unlock-text');
+      var input = document.getElementById('input-unlock-pin');
+      var errorMsg = document.getElementById('unlock-error-msg');
+      var btn = document.getElementById('btn-submit-unlock');
+      var btnText = document.getElementById('btn-submit-unlock-text');
       if (!input) return;
 
-      const pin = input.value.trim();
+      var pin = input.value.trim();
       if (!pin) {
         if (errorMsg) {
-          errorMsg.innerText = 'Silakan masukkan PIN unlock otorisasi IT.';
+          errorMsg.textContent = 'Silakan masukkan PIN unlock otorisasi IT.';
           errorMsg.classList.remove('hidden');
         }
         return;
@@ -909,29 +1687,28 @@
 
       if (errorMsg) errorMsg.classList.add('hidden');
       if (btn) btn.disabled = true;
-      if (btnText) btnText.innerText = 'Memverifikasi...';
+      if (btnText) btnText.textContent = 'Memverifikasi...';
 
       if (window.AndroidBridge && typeof window.AndroidBridge.unlockWithPin === 'function') {
         window.AndroidBridge.unlockWithPin(pin);
       } else {
         if (btn) btn.disabled = false;
-        if (btnText) btnText.innerText = 'Buka Kunci Layar';
+        if (btnText) btnText.textContent = 'Buka Kunci Layar';
         if (errorMsg) {
-          errorMsg.innerText = 'Fitur unlock lokal belum tersedia di browser.';
+          errorMsg.textContent = 'Fitur unlock lokal belum tersedia di browser.';
           errorMsg.classList.remove('hidden');
         }
       }
     }
 
-    // Java Callback: onUnlockAttemptResult
     window.onUnlockAttemptResult = function(success, message) {
-      const btn = document.getElementById('btn-submit-unlock');
-      const btnText = document.getElementById('btn-submit-unlock-text');
-      const errorMsg = document.getElementById('unlock-error-msg');
-      const input = document.getElementById('input-unlock-pin');
+      var btn = document.getElementById('btn-submit-unlock');
+      var btnText = document.getElementById('btn-submit-unlock-text');
+      var errorMsg = document.getElementById('unlock-error-msg');
+      var input = document.getElementById('input-unlock-pin');
 
       if (btn) btn.disabled = false;
-      if (btnText) btnText.innerText = 'Buka Kunci Layar';
+      if (btnText) btnText.textContent = 'Buka Kunci Layar';
 
       if (success) {
         if (input) input.value = '';
@@ -940,7 +1717,7 @@
         showToast(message || 'Layar berhasil dibuka!', true);
       } else {
         if (errorMsg) {
-          errorMsg.innerText = message || 'PIN unlock tidak valid.';
+          errorMsg.textContent = message || 'PIN unlock tidak valid.';
           errorMsg.classList.remove('hidden');
         }
         showToast(message || 'PIN unlock tidak valid', false);
@@ -953,18 +1730,21 @@
       }
     }
 
-    document.addEventListener('DOMContentLoaded', () => {
-      const pinInput = document.getElementById('input-unlock-pin');
+    initStaticIcons();
+
+    document.addEventListener('DOMContentLoaded', function() {
+      initStaticIcons();
+      var pinInput = document.getElementById('input-unlock-pin');
       if (pinInput) {
-        pinInput.addEventListener('keyup', (e) => {
-          if (e.key === 'Enter') {
+        pinInput.addEventListener('keyup', function(e) {
+          if (e && (e.key === 'Enter' || e.keyCode === 13)) {
             submitUnlockPin();
           }
         });
       }
+      loadConfig();
     });
 
-    window.addEventListener('DOMContentLoaded', loadConfig);
     window.addEventListener('load', loadConfig);
     setTimeout(loadConfig, 300);
     setTimeout(loadConfig, 1000);
