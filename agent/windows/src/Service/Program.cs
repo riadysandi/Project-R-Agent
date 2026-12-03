@@ -237,12 +237,20 @@ namespace ProjectR.Agent.Service
                         {
                             try { devId = SystemInfo.Collect(cfg.Token, cfg.Tag, cfg.Version).device_id; _cachedDeviceId = devId; } catch { }
                         }
-                        if (!string.IsNullOrEmpty(devId) && string.IsNullOrEmpty(cfg.DeviceId))
+
+                        // Reload fresh config after SystemInfo.Collect so concurrent installer writes are never overwritten
+                        cfg = AgentConfig.Load();
+                        if (!string.IsNullOrEmpty(devId) && string.IsNullOrEmpty(cfg.DeviceId) &&
+                            !string.IsNullOrEmpty(cfg.ServerUrl) && !string.IsNullOrEmpty(cfg.Token))
                         {
                             cfg.DeviceId = devId;
                             try { cfg.Save(); } catch { }
                         }
-                        SessionLauncher.EnsureRemoteAgentRunning(remoteAgentExe, cfg.ServerUrl, devId, cfg.Token, Log);
+
+                        if (!string.IsNullOrEmpty(cfg.ServerUrl) && !string.IsNullOrEmpty(cfg.Token))
+                        {
+                            SessionLauncher.EnsureRemoteAgentRunning(remoteAgentExe, cfg.ServerUrl, devId, cfg.Token, Log);
+                        }
                     }
                 }
                 catch (Exception ex)

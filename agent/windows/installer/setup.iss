@@ -6,7 +6,7 @@
 #ifndef AppArch
   #define AppArch "x64"
 #endif
-#define MyAppVersion "2.5.5"
+#define MyAppVersion "2.5.6"
 
 [Setup]
 AppId={{D8C8431E-2B60-4E38-B7D4-95C7A9075D1E}
@@ -380,15 +380,16 @@ begin
   end;
 end;
 
-// Save configuration file to C:\ProgramData\ProjectR\Agent\agent.json
+// Save configuration file to C:\ProgramData\ProjectR\Agent\agent.json before files & service start (ssInstall)
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   DataDir: String;
   ConfigFile: String;
   TagFile: String;
   JsonContent: String;
+  HasExplicitCliParams: Boolean;
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssInstall then
   begin
     DataDir := ExpandConstant('{commonappdata}\ProjectR\Agent');
     ForceDirectories(DataDir);
@@ -396,12 +397,15 @@ begin
     ConfigFile := DataDir + '\agent.json';
     TagFile := DataDir + '\asset.tag';
 
-    // If in update mode and agent.json already exists, do not overwrite existing configuration!
-    if not (IsUpdateMode or CheckIfAgentInstalled) or not FileExists(ConfigFile) then
+    HasExplicitCliParams := (Trim(GetCmdParam('SERVER', '')) <> '') and (Trim(GetCmdParam('TOKEN', '')) <> '');
+
+    // Write config on fresh install, when agent.json is missing, or when explicit /SERVER and /TOKEN params were passed.
+    // Silent OTA updates (no CLI params) preserve existing agent.json untouched.
+    if HasExplicitCliParams or not (IsUpdateMode or CheckIfAgentInstalled) or not FileExists(ConfigFile) then
     begin
-      if ServerUrlEdit = '' then ServerUrlEdit := GetCmdParam('SERVER', '');
-      if TokenEdit = '' then TokenEdit := GetCmdParam('TOKEN', '');
-      if TagEdit = '' then TagEdit := GetCmdParam('TAG', '');
+      if Trim(GetCmdParam('SERVER', '')) <> '' then ServerUrlEdit := Trim(GetCmdParam('SERVER', ''));
+      if Trim(GetCmdParam('TOKEN', '')) <> '' then TokenEdit := Trim(GetCmdParam('TOKEN', ''));
+      if Trim(GetCmdParam('TAG', '')) <> '' then TagEdit := Trim(GetCmdParam('TAG', ''));
 
       // Strip trailing /panel, /api, etc.
       if Pos('/panel', Lowercase(ServerUrlEdit)) > 0 then
@@ -413,21 +417,24 @@ begin
       while (Length(ServerUrlEdit) > 0) and (Copy(ServerUrlEdit, Length(ServerUrlEdit), 1) = '/') do
         Delete(ServerUrlEdit, Length(ServerUrlEdit), 1);
 
-      // Auto prepend http:// or https:// if protocol missing
-      if (Pos('http://', Lowercase(ServerUrlEdit)) <> 1) and (Pos('https://', Lowercase(ServerUrlEdit)) <> 1) then
+      if (ServerUrlEdit <> '') and (TokenEdit <> '') then
       begin
-        if (Pos('192.168.', ServerUrlEdit) = 1) or (Pos('10.', ServerUrlEdit) = 1) or (Pos('172.', ServerUrlEdit) = 1) or (Pos('127.0.0.1', ServerUrlEdit) = 1) or (Pos('localhost', Lowercase(ServerUrlEdit)) = 1) then
-          ServerUrlEdit := 'http://' + ServerUrlEdit
-        else
-          ServerUrlEdit := 'https://' + ServerUrlEdit;
-      end;
+        // Auto prepend http:// or https:// if protocol missing
+        if (Pos('http://', Lowercase(ServerUrlEdit)) <> 1) and (Pos('https://', Lowercase(ServerUrlEdit)) <> 1) then
+        begin
+          if (Pos('192.168.', ServerUrlEdit) = 1) or (Pos('10.', ServerUrlEdit) = 1) or (Pos('172.', ServerUrlEdit) = 1) or (Pos('127.0.0.1', ServerUrlEdit) = 1) or (Pos('localhost', Lowercase(ServerUrlEdit)) = 1) then
+            ServerUrlEdit := 'http://' + ServerUrlEdit
+          else
+            ServerUrlEdit := 'https://' + ServerUrlEdit;
+        end;
 
-      JsonContent := '{"ServerUrl":"' + ServerUrlEdit + '","Token":"' + TokenEdit + '","Tag":"' + TagEdit + '","Version":"{#MyAppVersion}","HeartbeatIntervalSeconds":60}';
+        JsonContent := '{"ServerUrl":"' + ServerUrlEdit + '","Token":"' + TokenEdit + '","Tag":"' + TagEdit + '","Version":"{#MyAppVersion}","HeartbeatIntervalSeconds":60}';
 
-      SaveStringToFile(ConfigFile, JsonContent, False);
-      if TagEdit <> '' then
-      begin
-        SaveStringToFile(TagFile, TagEdit, False);
+        SaveStringToFile(ConfigFile, JsonContent, False);
+        if TagEdit <> '' then
+        begin
+          SaveStringToFile(TagFile, TagEdit, False);
+        end;
       end;
     end;
   end;

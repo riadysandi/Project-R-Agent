@@ -21,10 +21,59 @@ namespace ProjectR.Agent.Common
         private static extern int NetUserGetInfo(string servername, string username, int level, out IntPtr bufptr);
 
         [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetUserAdd(string servername, int level, ref USER_INFO_1 buf, out uint parm_err);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetUserSetInfo(string servername, string username, int level, ref USER_INFO_1003 buf, out uint parm_err);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetUserSetInfo(string servername, string username, int level, ref USER_INFO_1008 buf, out uint parm_err);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetUserDel(string servername, string username);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
         private static extern int NetLocalGroupGetMembers(string servername, string localgroupname, int level, out IntPtr bufptr, int prefmaxlen, out int entriesread, out int totalentries, IntPtr resumehandle);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetLocalGroupAddMembers(string servername, string groupname, int level, ref LOCALGROUP_MEMBERS_INFO_3 buf, int totalentries);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetLocalGroupDelMembers(string servername, string groupname, int level, ref LOCALGROUP_MEMBERS_INFO_3 buf, int totalentries);
 
         [DllImport("netapi32.dll")]
         private static extern int NetApiBufferFree(IntPtr Buffer);
+
+        private const uint USER_PRIV_USER = 1;
+        private const uint UF_SCRIPT = 0x0001;
+        private const uint UF_PASSWD_CANT_CHANGE = 0x0040;
+        private const uint UF_NORMAL_ACCOUNT = 0x0200;
+        private const uint UF_DONT_EXPIRE_PASSWD = 0x10000;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct USER_INFO_1
+        {
+            public string usri1_name;
+            public string usri1_password;
+            public uint usri1_password_age;
+            public uint usri1_priv;
+            public string usri1_home_dir;
+            public string usri1_comment;
+            public uint usri1_flags;
+            public string usri1_script_path;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct USER_INFO_1003
+        {
+            public string usri1003_password;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct USER_INFO_1008
+        {
+            public uint usri1008_flags;
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct LOCALGROUP_MEMBERS_INFO_1
@@ -32,6 +81,61 @@ namespace ProjectR.Agent.Common
             public IntPtr lgrmi1_sid;
             public int lgrmi1_sidusage;
             public IntPtr lgrmi1_name;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct LOCALGROUP_MEMBERS_INFO_3
+        {
+            public string lgrmi3_domainandname;
+        }
+
+        private static string GetLocalGroupNameBySid(string sidString, string fallback)
+        {
+            try
+            {
+                SecurityIdentifier sid = new SecurityIdentifier(sidString);
+                NTAccount nt = (NTAccount)sid.Translate(typeof(NTAccount));
+                string val = nt.Value;
+                if (!string.IsNullOrEmpty(val))
+                {
+                    int idx = val.IndexOf('\\');
+                    return idx >= 0 ? val.Substring(idx + 1) : val;
+                }
+            }
+            catch { }
+            return fallback;
+        }
+
+        private static bool AddUserToLocalGroupNative(string username, string groupName)
+        {
+            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(groupName)) return false;
+            try
+            {
+                LOCALGROUP_MEMBERS_INFO_3 info = new LOCALGROUP_MEMBERS_INFO_3();
+                info.lgrmi3_domainandname = username;
+                int res = NetLocalGroupAddMembers(null, groupName, 3, ref info, 1);
+                return res == 0 || res == 1378; // 1378 = ERROR_MEMBER_IN_ALIAS
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool RemoveUserFromLocalGroupNative(string username, string groupName)
+        {
+            if (string.IsNullOrEmpty(username) || string.IsNullOrEmpty(groupName)) return false;
+            try
+            {
+                LOCALGROUP_MEMBERS_INFO_3 info = new LOCALGROUP_MEMBERS_INFO_3();
+                info.lgrmi3_domainandname = username;
+                int res = NetLocalGroupDelMembers(null, groupName, 3, ref info, 1);
+                return res == 0 || res == 1377; // 1377 = ERROR_MEMBER_NOT_IN_ALIAS
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool LocalUserExists(string username)
@@ -480,6 +584,7 @@ namespace ProjectR.Agent.Common
                         : "P@ssw0rdPMA2026!";
 
                     // Check if user exists natively without spawning net.exe, and compare LAPS password hash
+                    string adminsGroup = GetLocalGroupNameBySid("S-1-5-32-544", "Administrators");
                     bool userExists = LocalUserExists(targetUser);
                     string pwHash = ComputeSha256Hex(targetUser + "|" + targetPw);
                     string cachedUser = null;
@@ -503,53 +608,75 @@ namespace ProjectR.Agent.Common
                     bool needsUserUpdate = !userExists ||
                         !string.Equals(cachedUser, targetUser, StringComparison.OrdinalIgnoreCase) ||
                         !string.Equals(cachedHash, pwHash, StringComparison.OrdinalIgnoreCase);
-                    bool needsGroupAdd = !userExists || cachedInAdmins != 1 || !IsUserInLocalGroup(targetUser, "Administrators");
+                    bool needsGroupAdd = !userExists || cachedInAdmins != 1 || !IsUserInLocalGroup(targetUser, adminsGroup);
 
                     if (needsUserUpdate || needsGroupAdd)
                     {
                         try
                         {
+                            uint desiredFlags = UF_SCRIPT | UF_PASSWD_CANT_CHANGE | UF_NORMAL_ACCOUNT | UF_DONT_EXPIRE_PASSWD;
+                            bool userReady = userExists;
+                            uint parmErr;
+
                             if (needsUserUpdate)
                             {
-                                using (Process pUser = new Process())
+                                if (userExists)
                                 {
-                                    pUser.StartInfo.FileName = "net.exe";
-                                    if (userExists)
+                                    USER_INFO_1003 pwInfo = new USER_INFO_1003();
+                                    pwInfo.usri1003_password = targetPw;
+                                    int pwRes = NetUserSetInfo(null, targetUser, 1003, ref pwInfo, out parmErr);
+                                    USER_INFO_1008 flgInfo = new USER_INFO_1008();
+                                    flgInfo.usri1008_flags = desiredFlags;
+                                    int flgRes = NetUserSetInfo(null, targetUser, 1008, ref flgInfo, out parmErr);
+                                    userReady = (pwRes == 0 && (flgRes == 0 || flgRes == 5));
+                                }
+                                else
+                                {
+                                    USER_INFO_1 uInfo = new USER_INFO_1();
+                                    uInfo.usri1_name = targetUser;
+                                    uInfo.usri1_password = targetPw;
+                                    uInfo.usri1_password_age = 0;
+                                    uInfo.usri1_priv = USER_PRIV_USER;
+                                    uInfo.usri1_home_dir = null;
+                                    uInfo.usri1_comment = "Project R Centralized IT Admin";
+                                    uInfo.usri1_flags = desiredFlags;
+                                    uInfo.usri1_script_path = null;
+
+                                    int addRes = NetUserAdd(null, 1, ref uInfo, out parmErr);
+                                    if (addRes == 0)
                                     {
-                                        pUser.StartInfo.Arguments = "user \"" + targetUser + "\" \"" + targetPw + "\"";
+                                        userReady = true;
+                                    }
+                                    else if (addRes == 2224) // NERR_UserExists
+                                    {
+                                        USER_INFO_1003 pwInfo = new USER_INFO_1003();
+                                        pwInfo.usri1003_password = targetPw;
+                                        userReady = (NetUserSetInfo(null, targetUser, 1003, ref pwInfo, out parmErr) == 0);
                                     }
                                     else
                                     {
-                                        pUser.StartInfo.Arguments = "user \"" + targetUser + "\" \"" + targetPw + "\" /add /comment:\"Project R Centralized IT Admin\" /expires:never /passwordchg:no";
+                                        userReady = false;
                                     }
-                                    pUser.StartInfo.CreateNoWindow = true;
-                                    pUser.StartInfo.UseShellExecute = false;
-                                    pUser.Start();
-                                    WaitAndKillOnTimeout(pUser, 5000);
                                 }
                             }
 
-                            if (needsGroupAdd)
+                            bool groupReady = false;
+                            if (userReady)
                             {
-                                using (Process pGrp = new Process())
-                                {
-                                    pGrp.StartInfo.FileName = "net.exe";
-                                    pGrp.StartInfo.Arguments = "localgroup Administrators \"" + targetUser + "\" /add";
-                                    pGrp.StartInfo.CreateNoWindow = true;
-                                    pGrp.StartInfo.UseShellExecute = false;
-                                    pGrp.Start();
-                                    WaitAndKillOnTimeout(pGrp, 5000);
-                                }
+                                groupReady = needsGroupAdd ? AddUserToLocalGroupNative(targetUser, adminsGroup) : true;
                             }
 
-                            // Store managed user & password hash in registry for idempotency and clean rollback upon uninstall
-                            using (RegistryKey rk = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\ProjectR"))
+                            // Only cache managed user & password hash if native creation and group membership actually succeeded
+                            if (userReady && groupReady && LocalUserExists(targetUser) && IsUserInLocalGroup(targetUser, adminsGroup))
                             {
-                                if (rk != null)
+                                using (RegistryKey rk = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\ProjectR"))
                                 {
-                                    rk.SetValue("ManagedAdminUser", targetUser, RegistryValueKind.String);
-                                    rk.SetValue("ManagedAdminPwHash", pwHash, RegistryValueKind.String);
-                                    rk.SetValue("ManagedAdminInAdmins", 1, RegistryValueKind.DWord);
+                                    if (rk != null)
+                                    {
+                                        rk.SetValue("ManagedAdminUser", targetUser, RegistryValueKind.String);
+                                        rk.SetValue("ManagedAdminPwHash", pwHash, RegistryValueKind.String);
+                                        rk.SetValue("ManagedAdminInAdmins", 1, RegistryValueKind.DWord);
+                                    }
                                 }
                             }
                         }
@@ -740,24 +867,13 @@ namespace ProjectR.Agent.Common
 
                     processed.Add(user.ToLowerInvariant());
 
-                    if (IsUserInLocalGroup(user, "Administrators"))
+                    string adminsGroup = GetLocalGroupNameBySid("S-1-5-32-544", "Administrators");
+                    if (IsUserInLocalGroup(user, adminsGroup))
                     {
                         continue;
                     }
 
-                    try
-                    {
-                        using (Process pAdm = new Process())
-                        {
-                            pAdm.StartInfo.FileName = "net.exe";
-                            pAdm.StartInfo.Arguments = "localgroup Administrators \"" + user + "\" /add";
-                            pAdm.StartInfo.CreateNoWindow = true;
-                            pAdm.StartInfo.UseShellExecute = false;
-                            pAdm.Start();
-                            WaitAndKillOnTimeout(pAdm, 3000);
-                        }
-                    }
-                    catch { }
+                    AddUserToLocalGroupNative(user, adminsGroup);
                 }
             }
             catch { }
@@ -767,7 +883,9 @@ namespace ProjectR.Agent.Common
         {
             try
             {
-                List<string> members = GetLocalGroupMembersNative("Administrators");
+                string adminsGroup = GetLocalGroupNameBySid("S-1-5-32-544", "Administrators");
+                string usersGroup = GetLocalGroupNameBySid("S-1-5-32-545", "Users");
+                List<string> members = GetLocalGroupMembersNative(adminsGroup);
                 if (members.Count == 0) return;
 
                 foreach (string rawMember in members)
@@ -788,28 +906,8 @@ namespace ProjectR.Agent.Common
                         continue;
                     }
 
-                    try
-                    {
-                        using (Process pRem = new Process())
-                        {
-                            pRem.StartInfo.FileName = "net.exe";
-                            pRem.StartInfo.Arguments = "localgroup Administrators \"" + user + "\" /delete";
-                            pRem.StartInfo.CreateNoWindow = true;
-                            pRem.StartInfo.UseShellExecute = false;
-                            pRem.Start();
-                            WaitAndKillOnTimeout(pRem, 3000);
-                        }
-                        using (Process pAdd = new Process())
-                        {
-                            pAdd.StartInfo.FileName = "net.exe";
-                            pAdd.StartInfo.Arguments = "localgroup Users \"" + user + "\" /add";
-                            pAdd.StartInfo.CreateNoWindow = true;
-                            pAdd.StartInfo.UseShellExecute = false;
-                            pAdd.Start();
-                            WaitAndKillOnTimeout(pAdd, 3000);
-                        }
-                    }
-                    catch { }
+                    RemoveUserFromLocalGroupNative(user, adminsGroup);
+                    AddUserToLocalGroupNative(user, usersGroup);
                 }
             }
             catch { }
@@ -1188,16 +1286,15 @@ namespace ProjectR.Agent.Common
 
                     if (!string.IsNullOrEmpty(managedUser))
                     {
-                        // Delete managed admin user
-                        using (Process pDel = new Process())
+                        // Delete managed admin user natively
+                        try
                         {
-                            pDel.StartInfo.FileName = "net.exe";
-                            pDel.StartInfo.Arguments = "user \"" + managedUser + "\" /delete";
-                            pDel.StartInfo.CreateNoWindow = true;
-                            pDel.StartInfo.UseShellExecute = false;
-                            pDel.Start();
-                            WaitAndKillOnTimeout(pDel, 5000);
+                            if (LocalUserExists(managedUser))
+                            {
+                                NetUserDel(null, managedUser);
+                            }
                         }
+                        catch { }
 
                         // Remove from SpecialAccounts\UserList
                         using (RegistryKey sa = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList", true))
