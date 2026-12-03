@@ -26,6 +26,10 @@ public class WatchdogJobService extends JobService {
     public static final int RESTART_JOB_ID = 1402;
     public static final int NETWORK_RETRY_JOB_ID = 1403;
     private static final long PERIODIC_INTERVAL_MS = 15L * 60L * 1000L;
+    private static final String PREF_NET_RETRY_ATTEMPT = "watchdog_net_retry_attempt";
+    private static final long[] RETRY_BACKOFF_MS = new long[] {
+            30_000L, 60_000L, 300_000L, 900_000L
+    };
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
@@ -43,13 +47,18 @@ public class WatchdogJobService extends JobService {
                 if (jobId == NETWORK_RETRY_JOB_ID) {
                     Log.i(TAG, "Watchdog network-retry job aktif; menjalankan sinkronisasi...");
                     tryStartHeartbeatService(this);
-                    if (HeartbeatService.isServiceRunning()) {
+                    if (HeartbeatService.isServiceRunning() && HeartbeatService.isWorkerLoopActive()) {
                         HeartbeatService.wakeWorker(false);
-                        if (!HeartbeatService.wasRecentHeartbeatSuccess(this, 10_000L)) {
-                            needsNetworkRetry = !HeartbeatService.executeHeartbeatCycle(this);
+                        if (HeartbeatService.wasRecentHeartbeatSuccess(this, 10_000L)) {
+                            resetNetworkRetryBackoff(this);
                         }
+                        return;
+                    }
+                    boolean ok = HeartbeatService.executeHeartbeatCycle(this);
+                    if (ok) {
+                        resetNetworkRetryBackoff(this);
                     } else {
-                        needsNetworkRetry = !HeartbeatService.executeHeartbeatCycle(this);
+                        needsNetworkRetry = true;
                     }
                     return;
                 }
@@ -64,7 +73,9 @@ public class WatchdogJobService extends JobService {
                 boolean startedService = tryStartHeartbeatService(this);
                 if (!startedService || !HeartbeatService.isServiceRunning()) {
                     Log.i(TAG, "Menjalankan fallback sinkronisasi heartbeat langsung dari WatchdogJobService.");
-                    if (!HeartbeatService.executeHeartbeatCycle(this)) {
+                    if (HeartbeatService.executeHeartbeatCycle(this)) {
+                        resetNetworkRetryBackoff(this);
+                    } else {
                         needsNetworkRetry = true;
                     }
                 } else if (!HeartbeatService.wasRecentHeartbeatSuccess(this, 30_000L)) {
@@ -190,12 +201,15 @@ public class WatchdogJobService extends JobService {
     }
 
     /**
-     * Schedules a network-gated job that fires as soon as any network connection is available
-     * (used after boot/restart when Wi-Fi/cellular is not ready yet or heartbeat failed).
+     * Schedules a network-gated job with exponential backoff + jitter (30s -> 60s -> 5m -> 15m)
+     * when HeartbeatService worker loop is not already handling retries.
      */
     public static void scheduleNetworkRetry(Context context) {
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
         try {
+            if (HeartbeatService.isServiceRunning() && HeartbeatService.isWorkerLoopActive()) {
+                return;
+            }
             SharedPreferences prefs = MdmPolicyManager.getBootConfigPrefs(context);
             if (!prefs.getBoolean("is_enrolled", false)) {
                 return;
@@ -208,17 +222,56 @@ public class WatchdogJobService extends JobService {
                 return;
             }
 
+            SharedPreferences dePrefs = MdmPolicyManager.getDeviceProtectedPrefs(context);
+            int attempt = Math.max(0, dePrefs.getInt(PREF_NET_RETRY_ATTEMPT, 0));
+            int idx = Math.min(attempt, RETRY_BACKOFF_MS.length - 1);
+            long baseDelayMs = RETRY_BACKOFF_MS[idx];
+            long jitterMs = java.util.concurrent.ThreadLocalRandom.current().nextLong(5_000L, 15_001L);
+            long latencyMs = baseDelayMs + jitterMs;
+            dePrefs.edit().putInt(PREF_NET_RETRY_ATTEMPT, Math.min(attempt + 1, RETRY_BACKOFF_MS.length)).apply();
+
             ComponentName component = new ComponentName(context, WatchdogJobService.class);
             JobInfo jobInfo = new JobInfo.Builder(NETWORK_RETRY_JOB_ID, component)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                    .setMinimumLatency(2_000L)
+                    .setMinimumLatency(latencyMs)
                     .setPersisted(true)
                     .build();
 
             int res = scheduler.schedule(jobInfo);
-            Log.i(TAG, "Watchdog network-retry job scheduled (result=" + res + ")");
+            Log.i(TAG, "Watchdog network-retry job scheduled in " + latencyMs + "ms (attempt=" + (attempt + 1) + ", result=" + res + ")");
         } catch (Exception e) {
             Log.w(TAG, "scheduleNetworkRetry failed: " + e.getMessage());
+        }
+    }
+
+    public static void resetNetworkRetryBackoff(Context context) {
+        if (context == null) return;
+        try {
+            MdmPolicyManager.getDeviceProtectedPrefs(context)
+                    .edit()
+                    .putInt(PREF_NET_RETRY_ATTEMPT, 0)
+                    .apply();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+                if (scheduler != null) {
+                    scheduler.cancel(NETWORK_RETRY_JOB_ID);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    public static void cancelAllJobs(Context context) {
+        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return;
+        try {
+            resetNetworkRetryBackoff(context);
+            JobScheduler scheduler = (JobScheduler) context.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (scheduler != null) {
+                scheduler.cancel(PERIODIC_JOB_ID);
+                scheduler.cancel(RESTART_JOB_ID);
+                scheduler.cancel(NETWORK_RETRY_JOB_ID);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "cancelAllJobs failed: " + e.getMessage());
         }
     }
 }

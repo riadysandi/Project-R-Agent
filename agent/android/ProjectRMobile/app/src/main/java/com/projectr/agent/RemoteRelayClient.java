@@ -229,10 +229,11 @@ public class RemoteRelayClient {
 
         String wsUrl = buildRelayWsUrl(serverUrl, NetworkHelper.getDeviceId(appContext), token);
         synchronized (lock) {
-            if (started && webSocket != null && wsUrl.equals(currentWsUrl)) {
+            if (started && (webSocket != null || reconnecting) && wsUrl.equals(currentWsUrl)) {
                 return;
             }
             started = true;
+            reconnecting = false;
             reconnectAttempt = 0;
             currentWsUrl = wsUrl;
             connectInternal();
@@ -726,6 +727,7 @@ public class RemoteRelayClient {
         consentApproved.set(false);
         streaming.set(false);
         waitingAck.set(false);
+        sessionChats.clear();
 
         try {
             appContext.stopService(new Intent(appContext, RemoteScreenService.class));

@@ -35,6 +35,7 @@ import androidx.core.view.WindowInsetsControllerCompat;
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private long lastResumeSyncMs = 0L;
+    private long lastLockBringToFrontMs = 0L;
     private final BroadcastReceiver lockReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -271,6 +272,19 @@ public class MainActivity extends AppCompatActivity {
         return super.onKeyDown(keyCode, event);
     }
 
+    private void bringToFrontIfLocked() {
+        long now = System.currentTimeMillis();
+        if (now - lastLockBringToFrontMs < 1500L) {
+            return;
+        }
+        lastLockBringToFrontMs = now;
+        try {
+            Intent bringToFront = new Intent(this, MainActivity.class);
+            bringToFront.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(bringToFront);
+        } catch (Exception ignored) {}
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -281,12 +295,7 @@ public class MainActivity extends AppCompatActivity {
                 Intent closeDialogs = new Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS);
                 sendBroadcast(closeDialogs);
             } catch (Exception ignored) {}
-
-            try {
-                Intent bringToFront = new Intent(this, MainActivity.class);
-                bringToFront.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                startActivity(bringToFront);
-            } catch (Exception ignored) {}
+            bringToFrontIfLocked();
         }
     }
 
@@ -294,13 +303,8 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         SharedPreferences prefs = getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
-        boolean isLocked = prefs.getBoolean("is_locked", false);
-        if (isLocked) {
-            try {
-                Intent bringToFront = new Intent(this, MainActivity.class);
-                bringToFront.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                startActivity(bringToFront);
-            } catch (Exception ignored) {}
+        if (prefs.getBoolean("is_locked", false)) {
+            bringToFrontIfLocked();
         }
     }
 
@@ -308,14 +312,8 @@ public class MainActivity extends AppCompatActivity {
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         SharedPreferences prefs = getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
-        boolean isLocked = prefs.getBoolean("is_locked", false);
-        if (isLocked) {
-            // Paksa kembali ke depan seketika jika ada upaya meninggalkan aplikasi
-            try {
-                Intent bringToFront = new Intent(this, MainActivity.class);
-                bringToFront.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                startActivity(bringToFront);
-            } catch (Exception ignored) {}
+        if (prefs.getBoolean("is_locked", false)) {
+            bringToFrontIfLocked();
         }
     }
 
@@ -417,6 +415,18 @@ public class MainActivity extends AppCompatActivity {
         try {
             unregisterReceiver(lockReceiver);
         } catch (Exception ignored) {}
+        if (webView != null) {
+            try {
+                webView.stopLoading();
+                webView.removeJavascriptInterface("AndroidBridge");
+                if (webView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) webView.getParent()).removeView(webView);
+                }
+                webView.removeAllViews();
+                webView.destroy();
+            } catch (Exception ignored) {}
+            webView = null;
+        }
         super.onDestroy();
     }
 }

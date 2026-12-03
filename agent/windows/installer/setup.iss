@@ -6,7 +6,7 @@
 #ifndef AppArch
   #define AppArch "x64"
 #endif
-#define MyAppVersion "2.5.4"
+#define MyAppVersion "2.5.5"
 
 [Setup]
 AppId={{D8C8431E-2B60-4E38-B7D4-95C7A9075D1E}
@@ -322,7 +322,7 @@ begin
     // Strictly verify deployment token against server before allowing installation!
     ExtractTemporaryFile('ProjectRAgent.exe');
     TmpExe := ExpandConstant('{tmp}\ProjectRAgent.exe');
-    StatusFile := AddBackslash(GetTempDir()) + 'projectr_verify_status.txt';
+    StatusFile := ExpandConstant('{commonappdata}\ProjectR\Agent\verify_status.txt');
     if FileExists(StatusFile) then DeleteFile(StatusFile);
 
     if Exec(TmpExe, '--verify-token "' + ServerUrlEdit + '" "' + TokenEdit + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
@@ -335,6 +335,7 @@ begin
         begin
           if GetArrayLength(StatusLines) > 0 then StatusCode := StatusLines[0];
           if GetArrayLength(StatusLines) > 1 then StatusMsg := StatusLines[1];
+          DeleteFile(StatusFile);
         end;
 
         if (StatusCode = 'TOKEN_REJECTED') or (ResultCode = 1) then
@@ -362,6 +363,10 @@ begin
 
         Result := False;
         Exit;
+      end
+      else
+      begin
+        if FileExists(StatusFile) then DeleteFile(StatusFile);
       end;
     end
     else
@@ -541,13 +546,14 @@ begin
   AgentExe := ExpandConstant('{app}\ProjectRAgent.exe');
   if FileExists(AgentExe) then
   begin
-    StatusFile := AddBackslash(GetTempDir()) + 'projectr_verify_status.txt';
+    StatusFile := ExpandConstant('{commonappdata}\ProjectR\Agent\verify_status.txt');
     if FileExists(StatusFile) then DeleteFile(StatusFile);
 
     if Exec(AgentExe, '--verify-uninstall "' + InputToken + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     begin
       if ResultCode = 0 then
       begin
+        if FileExists(StatusFile) then DeleteFile(StatusFile);
         Result := True;
         Exit;
       end
@@ -559,6 +565,7 @@ begin
         begin
           if GetArrayLength(StatusLines) > 0 then StatusCode := StatusLines[0];
           if GetArrayLength(StatusLines) > 1 then StatusMsg := StatusLines[1];
+          DeleteFile(StatusFile);
         end;
 
         if (StatusCode = 'NETWORK_ERROR') or (ResultCode = 2) then
@@ -576,6 +583,10 @@ begin
         Result := False;
         Exit;
       end;
+    end
+    else
+    begin
+      if FileExists(StatusFile) then DeleteFile(StatusFile);
     end;
   end;
 
@@ -588,6 +599,7 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   DataDir: String;
+  AppDir: String;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
@@ -595,6 +607,15 @@ begin
     if DirExists(DataDir) then
     begin
       DelTree(DataDir, True, True, True);
+    end;
+    if DirExists('C:\ProjectR') then
+    begin
+      DelTree('C:\ProjectR', True, True, True);
+    end;
+    AppDir := ExpandConstant('{app}');
+    if DirExists(AppDir) then
+    begin
+      DelTree(AppDir, True, True, True);
     end;
   end;
 end;

@@ -67,6 +67,9 @@ namespace ProjectR.Agent.Service
             // Start real-time WebSocket MDM push client (falls back to HTTP polling on legacy Windows)
             _pushClient = new MdmPushClient(Log, OnPushSyncRequested);
 
+            // Run legacy artifact cleanup once on service startup
+            try { PolicyEngine.CleanLegacyArtifacts(); } catch { }
+
             // Run initial sync in background thread
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -146,7 +149,6 @@ namespace ProjectR.Agent.Service
             _protectionRunning = true;
             _protectionThread = new Thread(() =>
             {
-                int browserScanTick = 0;
                 int daemonCheckTick = 116; // Run first session daemon check ~2s after service start
                 while (_protectionRunning)
                 {
@@ -200,22 +202,8 @@ namespace ProjectR.Agent.Service
                                 }
                             }
 
-                            // 3. Periodic Browser Window Inspection (every 10 seconds: 20 * 500ms)
-                            if (_lastPolicies.browser_monitor_enabled &&
-                                _lastPolicies.browser_blacklist != null &&
-                                _lastPolicies.browser_blacklist.Count > 0)
-                            {
-                                browserScanTick++;
-                                if (browserScanTick >= 20)
-                                {
-                                    browserScanTick = 0;
-                                    PerformBrowserScan();
-                                }
-                            }
-                            else
-                            {
-                                browserScanTick = 0;
-                            }
+                            // 3. Browser Window Inspection is handled natively in interactive user session by ProjectRManager --watcher
+                            // and drained from IPC queue in RunCycleInternal() (avoids tasklist.exe spawning in Session 0).
                         }
                     }
                     catch { }
@@ -378,9 +366,6 @@ namespace ProjectR.Agent.Service
         {
             try
             {
-                // Ensure legacy tasks and offending scripts from MONASys prototype are eliminated
-                PolicyEngine.CleanLegacyArtifacts();
-
                 AgentConfig cfg = AgentConfig.Load();
                 if (string.IsNullOrEmpty(cfg.ServerUrl))
                 {
@@ -824,8 +809,8 @@ namespace ProjectR.Agent.Service
         {
             try
             {
-                string tempDir = Path.GetTempPath();
-                string statusFile = Path.Combine(tempDir, "projectr_verify_status.txt");
+                string cfgDir = AgentConfig.GetConfigDirectory();
+                string statusFile = Path.Combine(cfgDir, "verify_status.txt");
                 File.WriteAllText(statusFile, status + "\r\n" + message, Encoding.UTF8);
             }
             catch { }
@@ -859,6 +844,10 @@ namespace ProjectR.Agent.Service
                         LaunchInteractiveLockScreen();
                     }
                 }
+                else
+                {
+                    PolicyEngine.DeleteWarningLockArtifacts();
+                }
             }
             catch (Exception ex)
             {
@@ -874,29 +863,8 @@ namespace ProjectR.Agent.Service
                 string managerExe = Path.Combine(dir, "ProjectRManager.exe");
                 if (!File.Exists(managerExe)) return;
 
-                // Create runner batch file in config directory to avoid space-escaping issues with schtasks
-                string configDir = AgentConfig.GetConfigDirectory();
-                string runnerCmd = Path.Combine(configDir, "run_lock.cmd");
-                string cmdBody = "@echo off\r\nstart \"\" \"" + managerExe + "\" --watcher\r\n";
-                File.WriteAllText(runnerCmd, cmdBody, Encoding.ASCII);
-
-                // Ensure scheduled task exists to launch interactively in active user session
-                Process pCreate = new Process();
-                pCreate.StartInfo.FileName = "schtasks.exe";
-                pCreate.StartInfo.Arguments = "/create /tn \"ProjectR-WarningLock\" /tr \"" + runnerCmd + "\" /sc onlogon /f /rl highest";
-                pCreate.StartInfo.UseShellExecute = false;
-                pCreate.StartInfo.CreateNoWindow = true;
-                pCreate.Start();
-                pCreate.WaitForExit(3000);
-
-                // Run task now in user session
-                Process pRun = new Process();
-                pRun.StartInfo.FileName = "schtasks.exe";
-                pRun.StartInfo.Arguments = "/run /tn \"ProjectR-WarningLock\"";
-                pRun.StartInfo.UseShellExecute = false;
-                pRun.StartInfo.CreateNoWindow = true;
-                pRun.Start();
-                pRun.WaitForExit(3000);
+                // Launch directly in active interactive user session via WTSQueryUserToken + CreateProcessAsUser (no permanent scheduled task)
+                SessionLauncher.EnsureWatcherRunning(managerExe, Log);
             }
             catch (Exception ex)
             {
@@ -992,6 +960,10 @@ namespace ProjectR.Agent.Service
                     if (Directory.Exists(parent) && Directory.GetFileSystemEntries(parent).Length == 0)
                     {
                         Directory.Delete(parent);
+                    }
+                    if (Directory.Exists(@"C:\ProjectR"))
+                    {
+                        Directory.Delete(@"C:\ProjectR", true);
                     }
                 }
                 catch { }

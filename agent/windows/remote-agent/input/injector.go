@@ -22,6 +22,7 @@ var (
 	procGlobalAlloc       = modKernel32.NewProc("GlobalAlloc")
 	procGlobalLock        = modKernel32.NewProc("GlobalLock")
 	procGlobalUnlock      = modKernel32.NewProc("GlobalUnlock")
+	procRtlMoveMemory     = modKernel32.NewProc("RtlMoveMemory")
 )
 
 const (
@@ -253,8 +254,7 @@ func SetClipboardText(text string) bool {
 		return false
 	}
 
-	dest := unsafe.Slice((*uint16)(unsafe.Pointer(ptr)), len(utf16Chars))
-	copy(dest, utf16Chars)
+	procRtlMoveMemory.Call(ptr, uintptr(unsafe.Pointer(&utf16Chars[0])), sizeBytes)
 	procGlobalUnlock.Call(hMem)
 
 	setRet, _, _ := procSetClipboardData.Call(uintptr(CF_UNICODETEXT), hMem)

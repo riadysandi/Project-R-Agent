@@ -151,6 +151,10 @@ if ((Test-Path $iscc) -and (Test-Path $issFile)) {
         Write-Host "[*] Membangun Setup Wizard ($arch)..." -ForegroundColor Yellow
         $setupCmd = "& `"$iscc`" /Q /DAppArch=$arch `"$issFile`""
         Invoke-Expression $setupCmd
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  -> [ERROR] Inno Setup gagal untuk arsitektur $arch (exit code $LASTEXITCODE)" -ForegroundColor Red
+            exit $LASTEXITCODE
+        }
 
         $setupExe = Join-Path $binDir "ProjectR-Agent-Setup-$arch.exe"
         if (Test-Path $setupExe) {

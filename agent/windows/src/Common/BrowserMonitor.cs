@@ -274,65 +274,9 @@ namespace ProjectR.Agent.Common
                 return results;
             }
 
-            // 1. Primary Probe: Query Terminal Services session titles via tasklist /v /fo csv
-            string tasklistPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "tasklist.exe");
-            if (!File.Exists(tasklistPath))
-            {
-                tasklistPath = "tasklist.exe";
-            }
-
             foreach (var browser in runningBrowsers)
             {
-                try
-                {
-                    ProcessStartInfo psi = new ProcessStartInfo
-                    {
-                        FileName = tasklistPath,
-                        Arguments = "/fi \"imagename eq " + browser.Key + ".exe\" /v /fo csv",
-                        UseShellExecute = false,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true,
-                        StandardOutputEncoding = Encoding.UTF8
-                    };
-
-                    using (Process p = Process.Start(psi))
-                    {
-                        if (p != null)
-                        {
-                            string output = p.StandardOutput.ReadToEnd();
-                            p.WaitForExit(3000);
-
-                            if (!string.IsNullOrEmpty(output))
-                            {
-                                string[] lines = output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                                for (int i = 0; i < lines.Length; i++)
-                                {
-                                    if (i == 0 && lines[i].StartsWith("\"Image Name\"", StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        continue; // Skip CSV header
-                                    }
-
-                                    List<string> parts = ParseCsvLine(lines[i]);
-                                    if (parts.Count >= 9)
-                                    {
-                                        string userCol = parts[6].Trim();
-                                        string titleCol = parts[8].Trim();
-
-                                        if (IsValidWindowTitle(titleCol))
-                                        {
-                                            string finalUser = ResolveUser(userCol, fallbackUser);
-                                            MatchAndAddAlert(results, activeKeywords, titleCol, browser.Value, finalUser);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
-
-                // 2. Secondary Fast Path: Process.MainWindowTitle (works when agent runs in user interactive session)
+                // Fast native path: Process.MainWindowTitle (no external tasklist.exe spawning)
                 try
                 {
                     Process[] procs = Process.GetProcessesByName(browser.Key);

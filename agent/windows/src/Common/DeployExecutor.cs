@@ -190,7 +190,10 @@ namespace ProjectR.Agent.Common
                 {
                     if (regLoad != null)
                     {
-                        regLoad.WaitForExit(3000);
+                        if (!regLoad.WaitForExit(3000))
+                        {
+                            try { regLoad.Kill(); } catch { }
+                        }
                         using (RegistryKey defPol = Registry.Users.CreateSubKey(@"DefaultUser\Software\Microsoft\Windows\CurrentVersion\Policies\System"))
                         {
                             if (defPol != null)
@@ -214,7 +217,10 @@ namespace ProjectR.Agent.Common
                         };
                         using (Process regUnload = Process.Start(unloadPsi))
                         {
-                            if (regUnload != null) regUnload.WaitForExit(3000);
+                            if (regUnload != null && !regUnload.WaitForExit(3000))
+                            {
+                                try { regUnload.Kill(); } catch { }
+                            }
                         }
                     }
                 }
@@ -237,7 +243,10 @@ namespace ProjectR.Agent.Common
                 };
                 using (Process p = Process.Start(rfPsi))
                 {
-                    if (p != null) p.WaitForExit(3000);
+                    if (p != null && !p.WaitForExit(3000))
+                    {
+                        try { p.Kill(); } catch { }
+                    }
                 }
             }
             catch { }
@@ -253,34 +262,47 @@ namespace ProjectR.Agent.Common
         {
             if (logger != null) logger("[DEPLOY] Menjalankan Script Deployment: " + task.title + " (" + task.slug + ")");
 
-            string tempPs1 = Path.Combine(Path.GetTempPath(), "projectr_deploy_" + task.slug + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".ps1");
+            string tmpDir = Path.Combine(AgentConfig.GetConfigDirectory(), "tmp");
+            if (!Directory.Exists(tmpDir)) Directory.CreateDirectory(tmpDir);
+            string tempPs1 = Path.Combine(tmpDir, "projectr_deploy_" + task.slug + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".ps1");
             try
             {
                 using (WebClient wc = new WebClient())
                 {
                     try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
+                    if (cfg != null && !string.IsNullOrEmpty(cfg.Token))
+                    {
+                        wc.Headers.Add("X-Agent-Token", cfg.Token);
+                    }
                     wc.DownloadFile(task.script_url, tempPs1);
                 }
 
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = "powershell.exe";
-                psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + tempPs1 + "\"";
+                psi.Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" + tempPs1 + "\"";
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = false;
 
                 using (Process p = Process.Start(psi))
                 {
-                    p.WaitForExit(180000); // 3 minutes max
+                    if (!p.WaitForExit(180000)) // 3 minutes max
+                    {
+                        try { p.Kill(); } catch { }
+                        SendDeployLog(task.log_url, Environment.MachineName, "failed", "Script " + task.slug + " timeout melebihi 3 menit dan dihentikan.", cfg != null ? cfg.Token : null);
+                        if (logger != null) logger("[DEPLOY] Script " + task.slug + " timeout melebihi 3 menit dan dihentikan.");
+                        return;
+                    }
                     int exitCode = p.ExitCode;
                     string devId = Environment.MachineName;
+                    string token = cfg != null ? cfg.Token : null;
                     if (exitCode == 0)
                     {
-                        SendDeployLog(task.log_url, devId, "success", "Script " + task.slug + " berhasil dieksekusi.");
+                        SendDeployLog(task.log_url, devId, "success", "Script " + task.slug + " berhasil dieksekusi.", token);
                         if (logger != null) logger("[DEPLOY] Script " + task.slug + " selesai dieksekusi dengan sukses.");
                     }
                     else
                     {
-                        SendDeployLog(task.log_url, devId, "failed", "Script " + task.slug + " keluar dengan kode error: " + exitCode);
+                        SendDeployLog(task.log_url, devId, "failed", "Script " + task.slug + " keluar dengan kode error: " + exitCode, token);
                         if (logger != null) logger("[DEPLOY] Script " + task.slug + " gagal dengan kode error: " + exitCode);
                     }
                 }
@@ -289,7 +311,7 @@ namespace ProjectR.Agent.Common
             {
                 if (logger != null) logger("[DEPLOY] Eksekusi script gagal: " + ex.Message);
                 string devId = Environment.MachineName;
-                SendDeployLog(task.log_url, devId, "failed", "Eksekusi script gagal: " + ex.Message);
+                SendDeployLog(task.log_url, devId, "failed", "Eksekusi script gagal: " + ex.Message, cfg != null ? cfg.Token : null);
             }
             finally
             {
@@ -300,7 +322,7 @@ namespace ProjectR.Agent.Common
             }
         }
 
-        private static void SendDeployLog(string logUrl, string deviceId, string status, string message)
+        private static void SendDeployLog(string logUrl, string deviceId, string status, string message, string token = null)
         {
             if (string.IsNullOrEmpty(logUrl)) return;
             try
@@ -311,6 +333,10 @@ namespace ProjectR.Agent.Common
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(logUrl);
                 req.Method = "POST";
                 req.ContentType = "application/json";
+                if (!string.IsNullOrEmpty(token))
+                {
+                    req.Headers["X-Agent-Token"] = token;
+                }
                 req.Timeout = 8000;
                 req.ContentLength = bytes.Length;
 

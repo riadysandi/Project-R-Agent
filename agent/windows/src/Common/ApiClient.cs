@@ -74,6 +74,10 @@ namespace ProjectR.Agent.Common
         public bool windows_hide_admin { get; set; }
         public bool windows_block_run_as { get; set; }
         public bool remote_require_consent { get; set; }
+
+        // Native Idempotent Hosts Blocker
+        public bool hosts_blocker_enabled { get; set; }
+        public List<string> hosts_blocked_domains { get; set; }
     }
 
     public class DeployTaskItem

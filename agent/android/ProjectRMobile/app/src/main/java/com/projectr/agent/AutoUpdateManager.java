@@ -25,15 +25,88 @@ import java.util.Locale;
 
 public class AutoUpdateManager {
     private static final String TAG = "ProjectROTA";
+    private static final String PREF_OTA_FAILED_VER = "ota_failed_version";
+    private static final String PREF_OTA_FAILED_COUNT = "ota_failed_count";
+    private static final String PREF_OTA_NEXT_RETRY_MS = "ota_next_retry_at_ms";
+    private static final long STALE_UPDATING_TIMEOUT_MS = 10L * 60L * 1000L;
+    private static final long[] FAILURE_BACKOFF_MS = new long[] {
+            3_600_000L,   // 1 jam
+            10_800_000L,  // 3 jam
+            21_600_000L   // 6 jam
+    };
+
     private static volatile boolean isUpdating = false;
-    private static long lastAttemptTime = 0;
+    private static volatile long updatingStartedAtMs = 0L;
+    private static volatile String activeTargetVersion = "";
+    private static volatile String lastNonDoSkipVersion = "";
 
     public static synchronized boolean isUpdating() {
+        if (isUpdating && updatingStartedAtMs > 0L
+                && (System.currentTimeMillis() - updatingStartedAtMs) > STALE_UPDATING_TIMEOUT_MS) {
+            Log.w(TAG, "Resetting stale OTA updating lock after timeout.");
+            isUpdating = false;
+            updatingStartedAtMs = 0L;
+        }
         return isUpdating;
     }
 
     public static synchronized void setUpdating(boolean updating) {
         isUpdating = updating;
+        updatingStartedAtMs = updating ? System.currentTimeMillis() : 0L;
+    }
+
+    public static void recordOtaResult(Context context, boolean success) {
+        String targetVer;
+        synchronized (AutoUpdateManager.class) {
+            targetVer = activeTargetVersion;
+            isUpdating = false;
+            updatingStartedAtMs = 0L;
+        }
+        if (context == null || !MdmPolicyManager.isUserUnlocked(context)) return;
+        try {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+            if (success) {
+                prefs.edit()
+                        .remove(PREF_OTA_FAILED_VER)
+                        .remove(PREF_OTA_FAILED_COUNT)
+                        .remove(PREF_OTA_NEXT_RETRY_MS)
+                        .apply();
+            } else if (targetVer != null && !targetVer.isEmpty()) {
+                String prevVer = prefs.getString(PREF_OTA_FAILED_VER, "");
+                int count = targetVer.equals(prevVer) ? prefs.getInt(PREF_OTA_FAILED_COUNT, 0) : 0;
+                int idx = Math.min(count, FAILURE_BACKOFF_MS.length - 1);
+                long delayMs = FAILURE_BACKOFF_MS[idx];
+                prefs.edit()
+                        .putString(PREF_OTA_FAILED_VER, targetVer)
+                        .putInt(PREF_OTA_FAILED_COUNT, count + 1)
+                        .putLong(PREF_OTA_NEXT_RETRY_MS, System.currentTimeMillis() + delayMs)
+                        .apply();
+                Log.w(TAG, "OTA v" + targetVer + " gagal (attempt=" + (count + 1) + "); retry ditunda " + (delayMs / 60000L) + " menit.");
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "recordOtaResult error: " + e.getMessage());
+        }
+    }
+
+    public static void recordPendingUserAction(Context context) {
+        String targetVer;
+        synchronized (AutoUpdateManager.class) {
+            targetVer = activeTargetVersion;
+            isUpdating = false;
+            updatingStartedAtMs = 0L;
+        }
+        if (context == null || !MdmPolicyManager.isUserUnlocked(context) || targetVer == null || targetVer.isEmpty()) {
+            return;
+        }
+        try {
+            long delayMs = FAILURE_BACKOFF_MS[FAILURE_BACKOFF_MS.length - 1];
+            context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(PREF_OTA_FAILED_VER, targetVer)
+                    .putInt(PREF_OTA_FAILED_COUNT, FAILURE_BACKOFF_MS.length)
+                    .putLong(PREF_OTA_NEXT_RETRY_MS, System.currentTimeMillis() + delayMs)
+                    .apply();
+        } catch (Exception ignored) {}
     }
 
     public static boolean isVersionNewer(String serverVerStr, String currentVerStr) {
@@ -63,18 +136,13 @@ public class AutoUpdateManager {
     }
 
     public static void checkAndTriggerUpdate(Context context, String serverUrl, String serverVersion, String apkDownloadUrl) {
+        if (context == null || serverUrl == null || serverUrl.trim().isEmpty()) return;
         if (isUpdating()) {
             Log.d(TAG, "Proses update sedang berjalan, lewati pengecekan.");
             return;
         }
 
-        // Throttle: minimal 2 menit antar percobaan
-        long now = System.currentTimeMillis();
-        if (now - lastAttemptTime < 120_000) {
-            return;
-        }
-
-        String currentVersion = "2.3.0";
+        String currentVersion = "2.4.12";
         try {
             PackageInfo pInfo = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             currentVersion = pInfo.versionName;
@@ -84,10 +152,32 @@ public class AutoUpdateManager {
             return;
         }
 
-        Log.i(TAG, "Terdeteksi rilis APK baru di server: v" + serverVersion + " (versi saat ini: v" + currentVersion + "). Memulai Silent OTA Auto-Update...");
-        lastAttemptTime = now;
-        setUpdating(true);
+        String normalizedTarget = serverVersion.trim().replaceAll("^[vV]", "");
+        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+        if (!MdmPolicyManager.isDeviceOwner(dpm, context.getPackageName())) {
+            if (!normalizedTarget.equals(lastNonDoSkipVersion)) {
+                lastNonDoSkipVersion = normalizedTarget;
+                Log.i(TAG, "Lewati silent OTA v" + normalizedTarget + ": perangkat bukan Device Owner (hindari loop unduh & prompt berulang).");
+            }
+            return;
+        }
 
+        if (MdmPolicyManager.isUserUnlocked(context)) {
+            android.content.SharedPreferences prefs = context.getSharedPreferences(MdmPolicyManager.PREFS_NAME, Context.MODE_PRIVATE);
+            String failedVer = prefs.getString(PREF_OTA_FAILED_VER, "");
+            long nextRetryMs = prefs.getLong(PREF_OTA_NEXT_RETRY_MS, 0L);
+            if (normalizedTarget.equals(failedVer) && System.currentTimeMillis() < nextRetryMs) {
+                return;
+            }
+        }
+
+        Log.i(TAG, "Terdeteksi rilis APK baru di server: v" + serverVersion + " (versi saat ini: v" + currentVersion + "). Memulai Silent OTA Auto-Update...");
+        synchronized (AutoUpdateManager.class) {
+            activeTargetVersion = normalizedTarget;
+            setUpdating(true);
+        }
+
+        Context appCtx = context.getApplicationContext();
         new Thread(() -> {
             try {
                 String downloadUrl = apkDownloadUrl;
@@ -95,10 +185,10 @@ public class AutoUpdateManager {
                     downloadUrl = serverUrl.replaceAll("/+$", "") + "/api/agent/download/apk";
                 }
 
-                performSilentInstall(context, serverUrl, downloadUrl);
+                performSilentInstall(appCtx, serverUrl, downloadUrl);
             } catch (Exception e) {
                 Log.e(TAG, "Silent OTA Auto-update gagal: " + e.getMessage(), e);
-                setUpdating(false);
+                recordOtaResult(appCtx, false);
             }
         }).start();
     }

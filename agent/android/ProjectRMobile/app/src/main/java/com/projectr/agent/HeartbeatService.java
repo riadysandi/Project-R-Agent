@@ -44,9 +44,16 @@ public class HeartbeatService extends Service {
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private volatile int heartbeatIntervalSec = 60;
     private static volatile int inventoryIntervalSec = 3600;
+    private static final long[] LOOP_FAILURE_BACKOFF_MS = new long[] {
+            30_000L, 60_000L, 300_000L, 900_000L
+    };
 
     public static boolean isServiceRunning() {
         return serviceRunning;
+    }
+
+    public static boolean isWorkerLoopActive() {
+        return workerLoopActive;
     }
 
     @Override
@@ -131,6 +138,7 @@ public class HeartbeatService extends Service {
     private void startHeartbeatLoop() {
         workerLoopActive = true;
         workerThread = new Thread(() -> {
+            int consecutiveFailures = 0;
             try {
                 while (isRunning) {
                     boolean forceInv;
@@ -140,20 +148,35 @@ public class HeartbeatService extends Service {
                         forceInventoryPending = false;
                     }
 
+                    boolean ok = false;
                     try {
-                        boolean ok = sendHeartbeat(forceInv);
+                        ok = sendHeartbeat(forceInv);
                         int cachedInterval = MdmPolicyManager.getBootConfigPrefs(this).getInt(PREF_HEARTBEAT_INTERVAL_SEC, 60);
                         if (cachedInterval >= 15 && cachedInterval <= 86400) {
                             heartbeatIntervalSec = cachedInterval;
                         }
-                        if (!ok) {
-                            WatchdogJobService.scheduleNetworkRetry(this);
+                        if (ok) {
+                            consecutiveFailures = 0;
+                        } else {
+                            consecutiveFailures++;
                         }
                     } catch (Exception e) {
+                        consecutiveFailures++;
                         Log.w(TAG, "Heartbeat loop iteration error: " + e.getMessage());
                     }
 
-                    long sleepMs = Math.max(15, heartbeatIntervalSec) * 1000L;
+                    if (!MdmPolicyManager.getBootConfigPrefs(this).getBoolean("is_enrolled", false)) {
+                        isRunning = false;
+                        break;
+                    }
+
+                    long baseSleepMs = Math.max(15, heartbeatIntervalSec) * 1000L;
+                    long sleepMs = baseSleepMs;
+                    if (!ok && consecutiveFailures > 0) {
+                        int idx = Math.min(consecutiveFailures - 1, LOOP_FAILURE_BACKOFF_MS.length - 1);
+                        sleepMs = Math.max(baseSleepMs, LOOP_FAILURE_BACKOFF_MS[idx]);
+                    }
+
                     synchronized (SYNC_LOCK) {
                         if (!isRunning) {
                             break;
@@ -243,6 +266,7 @@ public class HeartbeatService extends Service {
                 JSONArray preEvaluations = unlocked ? MdmPolicyManager.buildEvaluations(context) : new JSONArray();
                 JSONObject resp = NetworkHelper.sendHeartbeat(context, baseUrl, token, tag, preEvaluations, false, effectiveForceInventory);
                 if (resp != null) {
+                    WatchdogJobService.resetNetworkRetryBackoff(context);
                     long nowMs = System.currentTimeMillis();
                     dePrefs.edit().putLong(PREF_LAST_HEARTBEAT_SUCCESS_MS, nowMs).apply();
                     if (cePrefs != null) {
@@ -278,6 +302,7 @@ public class HeartbeatService extends Service {
                         } catch (Exception ackEx) {
                             Log.w(TAG, "Failed sending remote_unenroll_ack heartbeat: " + ackEx.getMessage());
                         }
+                        stopServiceCleanly(context);
                         return true;
                     }
 
@@ -338,6 +363,39 @@ public class HeartbeatService extends Service {
         }
     }
 
+    public static void stopServiceCleanly(Context context) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        serviceRunning = false;
+        workerLoopActive = false;
+        try {
+            WatchdogJobService.cancelAllJobs(appCtx);
+            LocationHelper.stopLocationUpdates(appCtx);
+            RemoteRelayClient rc = RemoteRelayClient.getInstanceIfInitialized();
+            if (rc != null) {
+                rc.disconnect();
+            }
+            AlarmManager am = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
+            if (am != null) {
+                Intent restartIntent = new Intent(appCtx, BootReceiver.class);
+                restartIntent.setAction(ACTION_WATCHDOG_WAKEUP);
+                PendingIntent pIntent = PendingIntent.getBroadcast(
+                        appCtx,
+                        1337,
+                        restartIntent,
+                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                );
+                if (pIntent != null) {
+                    am.cancel(pIntent);
+                    pIntent.cancel();
+                }
+            }
+            appCtx.stopService(new Intent(appCtx, HeartbeatService.class));
+        } catch (Exception e) {
+            Log.w(TAG, "stopServiceCleanly error: " + e.getMessage());
+        }
+    }
+
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         Log.i(TAG, "Task dihapus dari Recents; menjadwalkan pemulihan watchdog...");
@@ -350,7 +408,11 @@ public class HeartbeatService extends Service {
         serviceRunning = false;
         isRunning = false;
         workerLoopActive = false;
-        RemoteRelayClient.getInstance(this).disconnect();
+        LocationHelper.stopLocationUpdates(this);
+        RemoteRelayClient rc = RemoteRelayClient.getInstanceIfInitialized();
+        if (rc != null) {
+            rc.disconnect();
+        }
         synchronized (SYNC_LOCK) {
             SYNC_LOCK.notifyAll();
         }
@@ -358,7 +420,10 @@ public class HeartbeatService extends Service {
             workerThread.interrupt();
         }
         syncExecutor.shutdownNow();
-        scheduleRestartWatchdog();
+        if (MdmPolicyManager.getBootConfigPrefs(getApplicationContext()).getBoolean("is_enrolled", false)
+                && !MdmPolicyManager.isMdmUnenrolledAndUnprivileged(getApplicationContext())) {
+            scheduleRestartWatchdog();
+        }
         super.onDestroy();
     }
 

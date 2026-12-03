@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -1402,6 +1402,8 @@ namespace ProjectR.Agent.Manager
 
         public LockWatcherContext()
         {
+            try { PolicyEngine.CleanLegacyArtifacts(); } catch { }
+
             _timer = new System.Windows.Threading.DispatcherTimer();
             _timer.Interval = TimeSpan.FromMilliseconds(500);
             _timer.Tick += CheckLockState;
@@ -1498,13 +1500,7 @@ namespace ProjectR.Agent.Manager
                     }
                 }
 
-                // 4. Suppress and kill legacy wscript error popups if any
-                foreach (Process p in Process.GetProcessesByName("wscript"))
-                {
-                    try { p.Kill(); } catch { }
-                }
-
-                // 5. Active Browser Window Blacklist Inspection (Native User Desktop Session)
+                // 4. Active Browser Window Blacklist Inspection (Native User Desktop Session)
                 try
                 {
                     PolicyData pol = AgentConfig.LoadPolicies();

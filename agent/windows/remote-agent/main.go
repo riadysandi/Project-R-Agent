@@ -6,11 +6,9 @@ import (
 	"flag"
 	"log"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"strings"
 	"syscall"
 	"unsafe"
 
@@ -25,7 +23,7 @@ var (
 )
 
 var (
-	version = "2.5.4"
+	version = "2.5.5"
 
 	serverFlag   = flag.String("server", "", "Project R Relay / Server URL")
 	deviceIDFlag = flag.String("device-id", "", "Device ID (defaults to hardware UUID or registry)")
@@ -76,18 +74,7 @@ func resolveDeviceID() string {
 		}
 	}
 
-	// 2. Query SMBIOS UUID (matches SystemInfo.cs Win32_ComputerSystemProduct.UUID)
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_ComputerSystemProduct).UUID")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	out, err := cmd.Output()
-	if err == nil {
-		uuid := strings.TrimSpace(string(out))
-		if uuid != "" && !strings.HasPrefix(uuid, "00000000") && !strings.HasPrefix(uuid, "FFFFFFFF") {
-			return uuid
-		}
-	}
-
-	// 3. Try reading Windows MachineGuid
+	// 2. Try reading Windows MachineGuid natively (zero external process)
 	k2, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Cryptography`, registry.QUERY_VALUE)
 	if err == nil {
 		defer k2.Close()

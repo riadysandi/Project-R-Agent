@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -15,9 +16,99 @@ namespace ProjectR.Agent.Common
     {
         [DllImport("shell32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetUserGetInfo(string servername, string username, int level, out IntPtr bufptr);
+
+        [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int NetLocalGroupGetMembers(string servername, string localgroupname, int level, out IntPtr bufptr, int prefmaxlen, out int entriesread, out int totalentries, IntPtr resumehandle);
+
+        [DllImport("netapi32.dll")]
+        private static extern int NetApiBufferFree(IntPtr Buffer);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct LOCALGROUP_MEMBERS_INFO_1
+        {
+            public IntPtr lgrmi1_sid;
+            public int lgrmi1_sidusage;
+            public IntPtr lgrmi1_name;
+        }
+
+        private static bool LocalUserExists(string username)
+        {
+            if (string.IsNullOrEmpty(username)) return false;
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                int res = NetUserGetInfo(null, username, 0, out buf);
+                return res == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (buf != IntPtr.Zero) NetApiBufferFree(buf);
+            }
+        }
+
+        private static List<string> GetLocalGroupMembersNative(string groupName)
+        {
+            var members = new List<string>();
+            IntPtr buf = IntPtr.Zero;
+            try
+            {
+                int entriesRead = 0;
+                int totalEntries = 0;
+                int res = NetLocalGroupGetMembers(null, groupName, 1, out buf, -1, out entriesRead, out totalEntries, IntPtr.Zero);
+                if (res == 0 && buf != IntPtr.Zero && entriesRead > 0)
+                {
+                    int structSize = Marshal.SizeOf(typeof(LOCALGROUP_MEMBERS_INFO_1));
+                    for (int i = 0; i < entriesRead; i++)
+                    {
+                        IntPtr itemPtr = new IntPtr(buf.ToInt64() + (long)i * structSize);
+                        LOCALGROUP_MEMBERS_INFO_1 info = (LOCALGROUP_MEMBERS_INFO_1)Marshal.PtrToStructure(itemPtr, typeof(LOCALGROUP_MEMBERS_INFO_1));
+                        if (info.lgrmi1_name != IntPtr.Zero)
+                        {
+                            string name = Marshal.PtrToStringUni(info.lgrmi1_name);
+                            if (!string.IsNullOrEmpty(name)) members.Add(name);
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (buf != IntPtr.Zero) NetApiBufferFree(buf);
+            }
+            return members;
+        }
+
+        private static bool IsUserInLocalGroup(string username, string groupName)
+        {
+            if (string.IsNullOrEmpty(username)) return false;
+            List<string> members = GetLocalGroupMembersNative(groupName);
+            foreach (string m in members)
+            {
+                string shortName = m.Contains("\\") ? m.Substring(m.LastIndexOf('\\') + 1) : m;
+                if (string.Equals(shortName, username, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        private static string ComputeSha256Hex(string input)
+        {
+            using (SHA256 sha = SHA256.Create())
+            {
+                byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(input ?? ""));
+                StringBuilder sb = new StringBuilder(bytes.Length * 2);
+                for (int i = 0; i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
         public static void ApplyPolicies(PolicyData policies)
         {
-            CleanLegacyArtifacts();
             if (policies == null) return;
 
             string[] sids = null;
@@ -289,7 +380,6 @@ namespace ProjectR.Agent.Common
                     string guardScript =
                         "# Project R PowerShell Restriction Guard\r\n" +
                         "try {\r\n" +
-                        "    if ($env:ANTIGRAVITY_AGENT -eq \"1\") { return }\r\n" +
                         "    $uName = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name\r\n" +
                         "    if ($uName -like \"*SYSTEM*\" -or $uName -like \"*LOCAL SERVICE*\" -or $uName -like \"*NETWORK SERVICE*\") { return }\r\n" +
                         "    $flag = (Get-ItemProperty -Path \"HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\System\" -Name \"DisablePowerShell\" -ErrorAction SilentlyContinue).DisablePowerShell\r\n" +
@@ -363,6 +453,13 @@ namespace ProjectR.Agent.Common
                 ApplySuperAdminPolicies(policies);
             }
             catch { }
+
+            // 6. Native Idempotent Hosts Blocker & DoH Policy
+            try
+            {
+                ApplyHostsBlocker(policies);
+            }
+            catch { }
         }
 
         public static void ApplySuperAdminPolicies(PolicyData policies)
@@ -382,73 +479,100 @@ namespace ProjectR.Agent.Common
                         ? policies.windows_admin_password
                         : "P@ssw0rdPMA2026!";
 
-                    // Check if user exists
-                    bool userExists = false;
+                    // Check if user exists natively without spawning net.exe, and compare LAPS password hash
+                    bool userExists = LocalUserExists(targetUser);
+                    string pwHash = ComputeSha256Hex(targetUser + "|" + targetPw);
+                    string cachedUser = null;
+                    string cachedHash = null;
+                    int cachedInAdmins = 0;
                     try
                     {
-                        using (Process pCheck = new Process())
+                        using (RegistryKey rkRead = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ProjectR", false))
                         {
-                            pCheck.StartInfo.FileName = "net.exe";
-                            pCheck.StartInfo.Arguments = "user \"" + targetUser + "\"";
-                            pCheck.StartInfo.CreateNoWindow = true;
-                            pCheck.StartInfo.UseShellExecute = false;
-                            pCheck.Start();
-                            pCheck.WaitForExit(3000);
-                            userExists = (pCheck.ExitCode == 0);
+                            if (rkRead != null)
+                            {
+                                cachedUser = rkRead.GetValue("ManagedAdminUser") as string;
+                                cachedHash = rkRead.GetValue("ManagedAdminPwHash") as string;
+                                object admObj = rkRead.GetValue("ManagedAdminInAdmins");
+                                if (admObj != null) cachedInAdmins = Convert.ToInt32(admObj);
+                            }
                         }
                     }
                     catch { }
 
-                    // Create or update user
-                    try
+                    bool needsUserUpdate = !userExists ||
+                        !string.Equals(cachedUser, targetUser, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(cachedHash, pwHash, StringComparison.OrdinalIgnoreCase);
+                    bool needsGroupAdd = !userExists || cachedInAdmins != 1 || !IsUserInLocalGroup(targetUser, "Administrators");
+
+                    if (needsUserUpdate || needsGroupAdd)
                     {
-                        using (Process pUser = new Process())
+                        try
                         {
-                            pUser.StartInfo.FileName = "net.exe";
-                            if (userExists)
+                            if (needsUserUpdate)
                             {
-                                pUser.StartInfo.Arguments = "user \"" + targetUser + "\" \"" + targetPw + "\"";
+                                using (Process pUser = new Process())
+                                {
+                                    pUser.StartInfo.FileName = "net.exe";
+                                    if (userExists)
+                                    {
+                                        pUser.StartInfo.Arguments = "user \"" + targetUser + "\" \"" + targetPw + "\"";
+                                    }
+                                    else
+                                    {
+                                        pUser.StartInfo.Arguments = "user \"" + targetUser + "\" \"" + targetPw + "\" /add /comment:\"Project R Centralized IT Admin\" /expires:never /passwordchg:no";
+                                    }
+                                    pUser.StartInfo.CreateNoWindow = true;
+                                    pUser.StartInfo.UseShellExecute = false;
+                                    pUser.Start();
+                                    WaitAndKillOnTimeout(pUser, 5000);
+                                }
                             }
-                            else
+
+                            if (needsGroupAdd)
                             {
-                                pUser.StartInfo.Arguments = "user \"" + targetUser + "\" \"" + targetPw + "\" /add /comment:\"Project R Centralized IT Admin\" /expires:never /passwordchg:no";
+                                using (Process pGrp = new Process())
+                                {
+                                    pGrp.StartInfo.FileName = "net.exe";
+                                    pGrp.StartInfo.Arguments = "localgroup Administrators \"" + targetUser + "\" /add";
+                                    pGrp.StartInfo.CreateNoWindow = true;
+                                    pGrp.StartInfo.UseShellExecute = false;
+                                    pGrp.Start();
+                                    WaitAndKillOnTimeout(pGrp, 5000);
+                                }
                             }
-                            pUser.StartInfo.CreateNoWindow = true;
-                            pUser.StartInfo.UseShellExecute = false;
-                            pUser.Start();
-                            pUser.WaitForExit(5000);
-                        }
 
-                        // Ensure user is in local Administrators group
-                        using (Process pGrp = new Process())
-                        {
-                            pGrp.StartInfo.FileName = "net.exe";
-                            pGrp.StartInfo.Arguments = "localgroup Administrators \"" + targetUser + "\" /add";
-                            pGrp.StartInfo.CreateNoWindow = true;
-                            pGrp.StartInfo.UseShellExecute = false;
-                            pGrp.Start();
-                            pGrp.WaitForExit(5000);
+                            // Store managed user & password hash in registry for idempotency and clean rollback upon uninstall
+                            using (RegistryKey rk = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\ProjectR"))
+                            {
+                                if (rk != null)
+                                {
+                                    rk.SetValue("ManagedAdminUser", targetUser, RegistryValueKind.String);
+                                    rk.SetValue("ManagedAdminPwHash", pwHash, RegistryValueKind.String);
+                                    rk.SetValue("ManagedAdminInAdmins", 1, RegistryValueKind.DWord);
+                                }
+                            }
                         }
-
-                        // Store managed user in registry for clean rollback upon uninstall
-                        using (RegistryKey rk = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\ProjectR"))
-                        {
-                            if (rk != null) rk.SetValue("ManagedAdminUser", targetUser, RegistryValueKind.String);
-                        }
+                        catch { }
                     }
-                    catch { }
 
-                    // Hide from Login Screen if requested
+                    // Hide from Login Screen if requested (idempotent)
                     try
                     {
                         using (RegistryKey sa = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList"))
                         {
                             if (sa != null)
                             {
+                                object curHide = sa.GetValue(targetUser);
                                 if (policies.windows_hide_admin)
-                                    sa.SetValue(targetUser, 0, RegistryValueKind.DWord);
-                                else
+                                {
+                                    if (curHide == null || Convert.ToInt32(curHide) != 0)
+                                        sa.SetValue(targetUser, 0, RegistryValueKind.DWord);
+                                }
+                                else if (curHide != null)
+                                {
                                     sa.DeleteValue(targetUser, false);
+                                }
                             }
                         }
                     }
@@ -472,17 +596,28 @@ namespace ProjectR.Agent.Common
                         catch { }
                     }
 
-                    // Block or Allow Run As Administrator
+                    // Block or Allow Run As Administrator (idempotent)
                     try
                     {
+                        bool changedShell = false;
                         using (RegistryKey sysPol = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"))
                         {
                             if (sysPol != null)
                             {
+                                object curConsent = sysPol.GetValue("ConsentPromptBehaviorUser");
                                 if (policies.windows_block_run_as)
-                                    sysPol.SetValue("ConsentPromptBehaviorUser", 0, RegistryValueKind.DWord);
-                                else
+                                {
+                                    if (curConsent == null || Convert.ToInt32(curConsent) != 0)
+                                    {
+                                        sysPol.SetValue("ConsentPromptBehaviorUser", 0, RegistryValueKind.DWord);
+                                        changedShell = true;
+                                    }
+                                }
+                                else if (curConsent != null)
+                                {
                                     sysPol.DeleteValue("ConsentPromptBehaviorUser", false);
+                                    changedShell = true;
+                                }
                             }
                         }
 
@@ -490,14 +625,27 @@ namespace ProjectR.Agent.Common
                         {
                             if (expPol != null)
                             {
+                                object curHideVerb = expPol.GetValue("HideRunAsVerb");
                                 if (policies.windows_block_run_as)
-                                    expPol.SetValue("HideRunAsVerb", 1, RegistryValueKind.DWord);
-                                else
+                                {
+                                    if (curHideVerb == null || Convert.ToInt32(curHideVerb) != 1)
+                                    {
+                                        expPol.SetValue("HideRunAsVerb", 1, RegistryValueKind.DWord);
+                                        changedShell = true;
+                                    }
+                                }
+                                else if (curHideVerb != null)
+                                {
                                     expPol.DeleteValue("HideRunAsVerb", false);
+                                    changedShell = true;
+                                }
                             }
                         }
 
-                        try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        if (changedShell)
+                        {
+                            try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        }
                     }
                     catch { }
                 }
@@ -511,15 +659,27 @@ namespace ProjectR.Agent.Common
 
                     try
                     {
-                        using (RegistryKey sysPol = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"))
+                        bool changedShell = false;
+                        using (RegistryKey sysPol = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", true))
                         {
-                            if (sysPol != null) sysPol.DeleteValue("ConsentPromptBehaviorUser", false);
+                            if (sysPol != null && sysPol.GetValue("ConsentPromptBehaviorUser") != null)
+                            {
+                                sysPol.DeleteValue("ConsentPromptBehaviorUser", false);
+                                changedShell = true;
+                            }
                         }
-                        using (RegistryKey expPol = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"))
+                        using (RegistryKey expPol = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", true))
                         {
-                            if (expPol != null) expPol.DeleteValue("HideRunAsVerb", false);
+                            if (expPol != null && expPol.GetValue("HideRunAsVerb") != null)
+                            {
+                                expPol.DeleteValue("HideRunAsVerb", false);
+                                changedShell = true;
+                            }
                         }
-                        try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        if (changedShell)
+                        {
+                            try { SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero); } catch { }
+                        }
                     }
                     catch { }
                 }
@@ -580,6 +740,11 @@ namespace ProjectR.Agent.Common
 
                     processed.Add(user.ToLowerInvariant());
 
+                    if (IsUserInLocalGroup(user, "Administrators"))
+                    {
+                        continue;
+                    }
+
                     try
                     {
                         using (Process pAdm = new Process())
@@ -589,7 +754,7 @@ namespace ProjectR.Agent.Common
                             pAdm.StartInfo.CreateNoWindow = true;
                             pAdm.StartInfo.UseShellExecute = false;
                             pAdm.Start();
-                            pAdm.WaitForExit(3000);
+                            WaitAndKillOnTimeout(pAdm, 3000);
                         }
                     }
                     catch { }
@@ -602,73 +767,49 @@ namespace ProjectR.Agent.Common
         {
             try
             {
-                using (Process p = new Process())
+                List<string> members = GetLocalGroupMembersNative("Administrators");
+                if (members.Count == 0) return;
+
+                foreach (string rawMember in members)
                 {
-                    p.StartInfo.FileName = "net.exe";
-                    p.StartInfo.Arguments = "localgroup Administrators";
-                    p.StartInfo.CreateNoWindow = true;
-                    p.StartInfo.UseShellExecute = false;
-                    p.StartInfo.RedirectStandardOutput = true;
-                    p.Start();
-                    string output = p.StandardOutput.ReadToEnd();
-                    p.WaitForExit(5000);
-
-                    string[] lines = output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-                    bool inMembers = false;
-                    foreach (string line in lines)
+                    string user = rawMember.Trim();
+                    if (user.Contains("\\"))
                     {
-                        string trimmed = line.Trim();
-                        if (trimmed.StartsWith("---"))
+                        string[] parts = user.Split('\\');
+                        user = parts[parts.Length - 1];
+                    }
+
+                    if (string.IsNullOrEmpty(user) ||
+                        string.Equals(user, whitelistedAdmin, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(user, "Administrator", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(user, "NT AUTHORITY", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(user, "Domain Admins", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        using (Process pRem = new Process())
                         {
-                            inMembers = true;
-                            continue;
+                            pRem.StartInfo.FileName = "net.exe";
+                            pRem.StartInfo.Arguments = "localgroup Administrators \"" + user + "\" /delete";
+                            pRem.StartInfo.CreateNoWindow = true;
+                            pRem.StartInfo.UseShellExecute = false;
+                            pRem.Start();
+                            WaitAndKillOnTimeout(pRem, 3000);
                         }
-                        if (trimmed.StartsWith("The command completed") || trimmed.StartsWith("Perintah berhasil"))
+                        using (Process pAdd = new Process())
                         {
-                            break;
-                        }
-
-                        if (inMembers && !string.IsNullOrEmpty(trimmed))
-                        {
-                            string user = trimmed;
-                            if (user.Contains("\\"))
-                            {
-                                string[] parts = user.Split('\\');
-                                user = parts[parts.Length - 1];
-                            }
-
-                            if (string.Equals(user, whitelistedAdmin, StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(user, "Administrator", StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(user, "NT AUTHORITY", StringComparison.OrdinalIgnoreCase) ||
-                                string.Equals(user, "Domain Admins", StringComparison.OrdinalIgnoreCase))
-                            {
-                                continue;
-                            }
-
-                            try
-                            {
-                                using (Process pRem = new Process())
-                                {
-                                    pRem.StartInfo.FileName = "net.exe";
-                                    pRem.StartInfo.Arguments = "localgroup Administrators \"" + user + "\" /delete";
-                                    pRem.StartInfo.CreateNoWindow = true;
-                                    pRem.StartInfo.UseShellExecute = false;
-                                    pRem.Start();
-                                    pRem.WaitForExit(3000);
-                                }
-                                using (Process pAdd = new Process())
-                                {
-                                    pAdd.StartInfo.FileName = "net.exe";
-                                    pAdd.StartInfo.Arguments = "localgroup Users \"" + user + "\" /add";
-                                    pAdd.StartInfo.CreateNoWindow = true;
-                                    pAdd.StartInfo.UseShellExecute = false;
-                                    pAdd.Start();
-                                    pAdd.WaitForExit(3000);
-                                }
-                            }
-                            catch { }
+                            pAdd.StartInfo.FileName = "net.exe";
+                            pAdd.StartInfo.Arguments = "localgroup Users \"" + user + "\" /add";
+                            pAdd.StartInfo.CreateNoWindow = true;
+                            pAdd.StartInfo.UseShellExecute = false;
+                            pAdd.Start();
+                            WaitAndKillOnTimeout(pAdd, 3000);
                         }
                     }
+                    catch { }
                 }
             }
             catch { }
@@ -837,6 +978,35 @@ namespace ProjectR.Agent.Common
                 });
             }
 
+            // 5. Native Hosts Blocker Policy Evaluation
+            try
+            {
+                string hostsPath = GetHostsFilePath();
+                bool hasBlock = File.Exists(hostsPath) && File.ReadAllText(hostsPath, new UTF8Encoding(false)).Contains(HostsBlockStart);
+                bool desiredEnabled = policies.hosts_blocker_enabled && policies.hosts_blocked_domains != null && policies.hosts_blocked_domains.Count > 0;
+                bool matches = (hasBlock == desiredEnabled);
+
+                list.Add(new PolicyEvaluationItem
+                {
+                    control = "hosts_blocker",
+                    desired = desiredEnabled ? "enabled" : "disabled",
+                    observed = hasBlock ? "enabled" : "disabled",
+                    compliant = matches,
+                    evidence = hasBlock ? "Project R blocklist active in hosts" : "No Project R blocklist in hosts"
+                });
+            }
+            catch (Exception ex)
+            {
+                list.Add(new PolicyEvaluationItem
+                {
+                    control = "hosts_blocker",
+                    desired = policies.hosts_blocker_enabled ? "enabled" : "disabled",
+                    observed = "error",
+                    compliant = false,
+                    evidence = ex.Message
+                });
+            }
+
             return list;
         }
 
@@ -909,7 +1079,7 @@ namespace ProjectR.Agent.Common
                                 };
                                 using (Process pFlush = Process.Start(pPsi))
                                 {
-                                    if (pFlush != null) pFlush.WaitForExit(3000);
+                                    WaitAndKillOnTimeout(pFlush, 3000);
                                 }
                             }
                             catch { }
@@ -1026,7 +1196,7 @@ namespace ProjectR.Agent.Common
                             pDel.StartInfo.CreateNoWindow = true;
                             pDel.StartInfo.UseShellExecute = false;
                             pDel.Start();
-                            pDel.WaitForExit(5000);
+                            WaitAndKillOnTimeout(pDel, 5000);
                         }
 
                         // Remove from SpecialAccounts\UserList
@@ -1049,44 +1219,340 @@ namespace ProjectR.Agent.Common
                     // Clean ProjectR registry
                     using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\ProjectR", true))
                     {
-                        if (rk != null) rk.DeleteValue("ManagedAdminUser", false);
+                        if (rk != null)
+                        {
+                            rk.DeleteValue("ManagedAdminUser", false);
+                            rk.DeleteValue("ManagedAdminPwHash", false);
+                            rk.DeleteValue("ManagedAdminInAdmins", false);
+                        }
                     }
+                }
+                catch { }
+
+                // 6. Remove Project R Hosts Blocker & DoH Policies
+                try
+                {
+                    RemoveHostsBlockerArtifacts();
+                }
+                catch { }
+
+                // 7. Remove WarningLock & legacy scheduled tasks / runner scripts
+                try
+                {
+                    DeleteWarningLockArtifacts();
+                    CleanLegacyArtifacts();
                 }
                 catch { }
             }
             catch { }
         }
 
+        public static void DeleteWarningLockArtifacts()
+        {
+            DeleteScheduledTaskIfPresent("ProjectR-WarningLock");
+            try
+            {
+                string runnerCmd = Path.Combine(AgentConfig.GetConfigDirectory(), "run_lock.cmd");
+                if (File.Exists(runnerCmd)) File.Delete(runnerCmd);
+            }
+            catch { }
+        }
+
+        private static void DeleteScheduledTaskIfPresent(string taskName)
+        {
+            if (string.IsNullOrEmpty(taskName)) return;
+            try
+            {
+                string winDir = Environment.GetEnvironmentVariable("WINDIR");
+                if (string.IsNullOrEmpty(winDir))
+                {
+                    winDir = Path.GetDirectoryName(Environment.GetFolderPath(Environment.SpecialFolder.System));
+                }
+                string sys32 = (IntPtr.Size == 4 && Directory.Exists(Path.Combine(winDir, "Sysnative")))
+                    ? Path.Combine(winDir, "Sysnative")
+                    : Path.Combine(winDir, "System32");
+                string taskFile = Path.Combine(sys32, Path.Combine("Tasks", taskName));
+                if (!File.Exists(taskFile)) return;
+
+                using (Process p = new Process())
+                {
+                    p.StartInfo.FileName = "schtasks.exe";
+                    p.StartInfo.Arguments = "/delete /tn \"" + taskName + "\" /f";
+                    p.StartInfo.CreateNoWindow = true;
+                    p.StartInfo.UseShellExecute = false;
+                    p.Start();
+                    WaitAndKillOnTimeout(p, 3000);
+                }
+            }
+            catch { }
+        }
+
+        private static void WaitAndKillOnTimeout(Process p, int timeoutMs)
+        {
+            if (p == null) return;
+            try
+            {
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try { p.Kill(); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private const string HostsBlockStart = "# --- PROJECT R MANAGED BLOCKLIST START ---";
+        private const string HostsBlockEnd = "# --- PROJECT R MANAGED BLOCKLIST END ---";
+        private static readonly string[] DohPolicySubKeys = new string[]
+        {
+            @"SOFTWARE\Policies\Google\Chrome",
+            @"SOFTWARE\Policies\Microsoft\Edge"
+        };
+
+        private static string GetHostsFilePath()
+        {
+            string winDir = Environment.GetEnvironmentVariable("WINDIR");
+            if (string.IsNullOrEmpty(winDir))
+            {
+                string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+                winDir = Path.GetDirectoryName(sysDir);
+            }
+            string sys32 = (IntPtr.Size == 4 && Directory.Exists(Path.Combine(winDir, "Sysnative")))
+                ? Path.Combine(winDir, "Sysnative")
+                : Path.Combine(winDir, "System32");
+            return Path.Combine(sys32, @"drivers\etc\hosts");
+        }
+
+        private static string NormalizeBlockedDomain(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            string d = raw.Trim();
+            if (d.Length == 0 || d.StartsWith("#")) return null;
+
+            d = d.ToLowerInvariant();
+            if (d.StartsWith("http://")) d = d.Substring(7);
+            else if (d.StartsWith("https://")) d = d.Substring(8);
+
+            int slashIdx = d.IndexOf('/');
+            if (slashIdx >= 0) d = d.Substring(0, slashIdx);
+
+            int colonIdx = d.IndexOf(':');
+            if (colonIdx >= 0) d = d.Substring(0, colonIdx);
+
+            d = d.Trim().TrimEnd('.');
+            if (d.Length == 0 || d.IndexOf(' ') >= 0 || d.IndexOf('\t') >= 0) return null;
+            return d;
+        }
+
+        private static string StripHostsBlock(string content)
+        {
+            if (string.IsNullOrEmpty(content) || !content.Contains(HostsBlockStart))
+                return content ?? "";
+
+            string normalized = content.Replace("\r\n", "\n").Replace("\r", "\n");
+            string[] lines = normalized.Split('\n');
+            var kept = new List<string>();
+            bool insideBlock = false;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string trimmed = lines[i].Trim();
+                if (trimmed == HostsBlockStart)
+                {
+                    insideBlock = true;
+                    continue;
+                }
+                if (insideBlock)
+                {
+                    if (trimmed == HostsBlockEnd)
+                    {
+                        insideBlock = false;
+                    }
+                    continue;
+                }
+                kept.Add(lines[i]);
+            }
+
+            while (kept.Count > 0 && string.IsNullOrEmpty(kept[kept.Count - 1].Trim()))
+            {
+                kept.RemoveAt(kept.Count - 1);
+            }
+
+            return kept.Count > 0 ? string.Join("\r\n", kept.ToArray()) + "\r\n" : "";
+        }
+
+        private static void WriteHostsFileUtf8NoBom(string hostsPath, string content)
+        {
+            if (File.Exists(hostsPath))
+            {
+                FileAttributes attrs = File.GetAttributes(hostsPath);
+                if ((attrs & FileAttributes.ReadOnly) == FileAttributes.ReadOnly)
+                {
+                    File.SetAttributes(hostsPath, attrs & ~FileAttributes.ReadOnly);
+                }
+            }
+            File.WriteAllText(hostsPath, content, new UTF8Encoding(false));
+        }
+
+        private static void FlushDnsCache()
+        {
+            try
+            {
+                using (Process p = new Process())
+                {
+                    p.StartInfo.FileName = "ipconfig.exe";
+                    p.StartInfo.Arguments = "/flushdns";
+                    p.StartInfo.CreateNoWindow = true;
+                    p.StartInfo.UseShellExecute = false;
+                    p.Start();
+                    WaitAndKillOnTimeout(p, 5000);
+                }
+            }
+            catch { }
+        }
+
+        private static void EnsureDohDisabled(bool disable)
+        {
+            foreach (string subKey in DohPolicySubKeys)
+            {
+                try
+                {
+                    if (disable)
+                    {
+                        string current = null;
+                        using (RegistryKey rkRead = Registry.LocalMachine.OpenSubKey(subKey, false))
+                        {
+                            if (rkRead != null) current = rkRead.GetValue("DnsOverHttpsMode") as string;
+                        }
+                        if (!string.Equals(current, "off", StringComparison.OrdinalIgnoreCase))
+                        {
+                            using (RegistryKey rkWrite = Registry.LocalMachine.CreateSubKey(subKey))
+                            {
+                                if (rkWrite != null) rkWrite.SetValue("DnsOverHttpsMode", "off", RegistryValueKind.String);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        using (RegistryKey rk = Registry.LocalMachine.OpenSubKey(subKey, true))
+                        {
+                            if (rk != null && rk.GetValue("DnsOverHttpsMode") != null)
+                            {
+                                rk.DeleteValue("DnsOverHttpsMode", false);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        private static void RemoveHostsBlockerArtifacts()
+        {
+            string hostsPath = GetHostsFilePath();
+            if (File.Exists(hostsPath))
+            {
+                string currentContent = File.ReadAllText(hostsPath, new UTF8Encoding(false));
+                if (currentContent.Contains(HostsBlockStart))
+                {
+                    string stripped = StripHostsBlock(currentContent);
+                    if (!string.Equals(stripped, currentContent, StringComparison.Ordinal))
+                    {
+                        WriteHostsFileUtf8NoBom(hostsPath, stripped);
+                        FlushDnsCache();
+                    }
+                }
+            }
+            EnsureDohDisabled(false);
+        }
+
+        private static void ApplyHostsBlocker(PolicyData policies)
+        {
+            if (policies == null) return;
+
+            if (policies.hosts_blocker_enabled && policies.hosts_blocked_domains != null && policies.hosts_blocked_domains.Count > 0)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var blockLines = new List<string>();
+                blockLines.Add(HostsBlockStart);
+
+                foreach (string raw in policies.hosts_blocked_domains)
+                {
+                    string domain = NormalizeBlockedDomain(raw);
+                    if (string.IsNullOrEmpty(domain)) continue;
+
+                    if (seen.Add(domain))
+                    {
+                        blockLines.Add("0.0.0.0 " + domain);
+                    }
+                    if (!domain.StartsWith("www.", StringComparison.OrdinalIgnoreCase) &&
+                        !domain.StartsWith("m.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string wwwDomain = "www." + domain;
+                        if (seen.Add(wwwDomain))
+                        {
+                            blockLines.Add("0.0.0.0 " + wwwDomain);
+                        }
+                    }
+                }
+
+                if (blockLines.Count <= 1)
+                {
+                    RemoveHostsBlockerArtifacts();
+                    return;
+                }
+
+                blockLines.Add(HostsBlockEnd);
+
+                string hostsPath = GetHostsFilePath();
+                string etcDir = Path.GetDirectoryName(hostsPath);
+                if (!string.IsNullOrEmpty(etcDir) && !Directory.Exists(etcDir))
+                {
+                    Directory.CreateDirectory(etcDir);
+                }
+
+                string bakPath = Path.Combine(etcDir, "hosts.projectr.bak");
+                if (File.Exists(hostsPath) && !File.Exists(bakPath))
+                {
+                    try { File.Copy(hostsPath, bakPath, false); } catch { }
+                }
+
+                string currentContent = File.Exists(hostsPath) ? File.ReadAllText(hostsPath, new UTF8Encoding(false)) : "";
+                string baseContent = StripHostsBlock(currentContent);
+                if (!string.IsNullOrEmpty(baseContent) && !baseContent.EndsWith("\r\n"))
+                {
+                    baseContent += "\r\n";
+                }
+
+                string assembledContent = baseContent + string.Join("\r\n", blockLines.ToArray()) + "\r\n";
+                if (!string.Equals(assembledContent, currentContent, StringComparison.Ordinal))
+                {
+                    WriteHostsFileUtf8NoBom(hostsPath, assembledContent);
+                    FlushDnsCache();
+                }
+
+                EnsureDohDisabled(true);
+            }
+            else
+            {
+                RemoveHostsBlockerArtifacts();
+            }
+        }
+
         public static void CleanLegacyArtifacts()
         {
-            // 1. Permanently delete legacy MONASys scheduled tasks
-            try
+            // 1. Permanently delete legacy MONASys & old ProjectR scheduled tasks (only if task file exists)
+            string[] legacyTasks = new string[]
             {
-                using (Process p = new Process())
-                {
-                    p.StartInfo.FileName = "schtasks.exe";
-                    p.StartInfo.Arguments = "/delete /tn \"MONASys-Browser-Probe\" /f";
-                    p.StartInfo.CreateNoWindow = true;
-                    p.StartInfo.UseShellExecute = false;
-                    p.Start();
-                    p.WaitForExit(3000);
-                }
-            }
-            catch { }
-
-            try
+                "MONASys-Browser-Probe",
+                "MONASysAssetWarning",
+                "MONASys-Heartbeat",
+                "ProjectR-Agent",
+                "ProjectR-Browser-Probe"
+            };
+            foreach (string taskName in legacyTasks)
             {
-                using (Process p = new Process())
-                {
-                    p.StartInfo.FileName = "schtasks.exe";
-                    p.StartInfo.Arguments = "/delete /tn \"MONASysAssetWarning\" /f";
-                    p.StartInfo.CreateNoWindow = true;
-                    p.StartInfo.UseShellExecute = false;
-                    p.Start();
-                    p.WaitForExit(3000);
-                }
+                DeleteScheduledTaskIfPresent(taskName);
             }
-            catch { }
 
             // 2. Kill any lingering wscript processes
             try
@@ -1126,6 +1592,26 @@ namespace ProjectR.Agent.Common
                     foreach (string f in Directory.GetFiles(commonStartup, "*MONASys*"))
                     {
                         try { File.Delete(f); } catch { }
+                    }
+                }
+            }
+            catch { }
+
+            // 4. Clean up legacy plaintext token runners and debug output files
+            try
+            {
+                string[] debugFiles = new string[] { "run_remote.cmd", "stdout.txt", "stderr.txt", "test_out.txt" };
+                string[] dirs = new string[] { AgentConfig.GetConfigDirectory(), AppDomain.CurrentDomain.BaseDirectory };
+                foreach (string d in dirs)
+                {
+                    if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) continue;
+                    foreach (string df in debugFiles)
+                    {
+                        string fp = Path.Combine(d, df);
+                        if (File.Exists(fp))
+                        {
+                            try { File.Delete(fp); } catch { }
+                        }
                     }
                 }
             }

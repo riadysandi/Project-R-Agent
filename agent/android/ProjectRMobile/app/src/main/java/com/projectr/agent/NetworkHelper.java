@@ -39,41 +39,46 @@ public class NetworkHelper {
         try {
             return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName;
         } catch (Exception ignored) {
-            return "2.4.11";
+            return "2.4.12";
         }
     }
 
     private static String postJson(String endpointUrl, String jsonBody, String token) throws Exception {
         URL url = new URL(endpointUrl);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-        conn.setRequestMethod("POST");
-        conn.setRequestProperty("Content-Type", "application/json");
-        conn.setRequestProperty("Accept", "application/json");
-        
-        String cleanToken = (token != null && !token.trim().isEmpty()) ? token.trim() : DEFAULT_TOKEN;
-        conn.setRequestProperty("X-Agent-Token", cleanToken);
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(12000);
-        conn.setDoOutput(true);
+        try {
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "application/json");
 
-        try (OutputStream os = conn.getOutputStream()) {
-            byte[] input = jsonBody.getBytes(StandardCharsets.UTF_8);
-            os.write(input, 0, input.length);
-        }
+            String cleanToken = (token != null && !token.trim().isEmpty()) ? token.trim() : DEFAULT_TOKEN;
+            conn.setRequestProperty("X-Agent-Token", cleanToken);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setDoOutput(true);
 
-        int code = conn.getResponseCode();
-        InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
-        if (is == null) {
-            return "{\"status\":\"error\",\"message\":\"HTTP error code: " + code + "\"}";
-        }
+            try (OutputStream os = conn.getOutputStream()) {
+                byte[] input = jsonBody.getBytes(StandardCharsets.UTF_8);
+                os.write(input, 0, input.length);
+            }
 
-        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = br.readLine()) != null) {
-            sb.append(line);
+            int code = conn.getResponseCode();
+            InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+            if (is == null) {
+                return "{\"status\":\"error\",\"message\":\"HTTP error code: " + code + "\"}";
+            }
+
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line);
+                }
+                return sb.toString();
+            }
+        } finally {
+            conn.disconnect();
         }
-        return sb.toString();
     }
 
     public static JSONObject registerDevice(Context context, String serverUrl, String token, String tag) throws Exception {
@@ -170,13 +175,14 @@ public class NetworkHelper {
 
     public static JSONObject unlockScreen(Context context, String serverUrl, String pin) throws Exception {
         String cleanUrl = serverUrl.replaceAll("/+$", "") + "/api/agent/unlock-screen";
+        String token = MdmPolicyManager.getBootConfigPrefs(context).getString("token", DEFAULT_TOKEN).trim();
 
         JSONObject payload = new JSONObject();
         payload.put("pin", pin);
         payload.put("device_id", getDeviceId(context));
         payload.put("hostname", getHostname());
 
-        String resp = postJson(cleanUrl, payload.toString(), null);
+        String resp = postJson(cleanUrl, payload.toString(), token);
         return new JSONObject(resp);
     }
 }

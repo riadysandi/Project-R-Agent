@@ -284,7 +284,7 @@ public class MdmPolicyManager {
             Log.i(TAG, "Verifikasi remote_unenroll sukses: Device Owner=false, Device Admin=false.");
         }
 
-        // 5. Bersihkan cache kebijakan & kunci layar agar tidak diterapkan ulang
+        // 5. Bersihkan cache kebijakan & kunci layar agar tidak diterapkan ulang, lalu hentikan enrollment/watchdog
         boolean wasLocked = prefs.getBoolean("is_locked", false);
         prefs.edit()
                 .remove(PREF_LAST_POLICIES)
@@ -293,10 +293,12 @@ public class MdmPolicyManager {
                 .remove("app_whitelist")
                 .remove("warning_unlock_password")
                 .putBoolean("is_locked", false)
+                .putBoolean("is_enrolled", false)
                 .putBoolean(PREF_MDM_UNENROLLED, success)
                 .putBoolean(PREF_MDM_UNENROLL_IN_PROGRESS, !success)
                 .apply();
         syncBootMirror(context);
+        WatchdogJobService.cancelAllJobs(context);
 
         // 6. Beritahu MainActivity / WebView untuk melepas layar kunci dan memperbarui status UI
         try {
@@ -362,7 +364,14 @@ public class MdmPolicyManager {
         if (policies == null) return new JSONArray();
 
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putString(PREF_LAST_POLICIES, policies.toString()).apply();
+        String previousPoliciesRaw = prefs.getString(PREF_LAST_POLICIES, "");
+        String previousEvaluationsRaw = prefs.getString(PREF_LAST_EVALUATIONS, "");
+        String previousStatusRaw = prefs.getString(PREF_LAST_POLICY_STATUS, "");
+        String newPoliciesRaw = policies.toString();
+        boolean policiesChanged = !newPoliciesRaw.equals(previousPoliciesRaw);
+        if (policiesChanged) {
+            prefs.edit().putString(PREF_LAST_POLICIES, newPoliciesRaw).apply();
+        }
 
         DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
         ComponentName adminComponent = new ComponentName(context, ProjectRDeviceAdminReceiver.class);
@@ -384,31 +393,40 @@ public class MdmPolicyManager {
             ensureLocationPermissionsGrantedIfNeeded(context, dpm, adminComponent);
         }
 
-        // Enforce UserRestrictions (Device Owner / Profile Owner only)
-        String unknownSourcesErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+        Bundle currentRestrictions = null;
+        if (dpm != null && hasOwnerPrivilege && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try {
+                currentRestrictions = dpm.getUserRestrictions(adminComponent);
+            } catch (Exception e) {
+                Log.w(TAG, "getUserRestrictions pre-check failed: " + e.getMessage());
+            }
+        }
+
+        // Enforce UserRestrictions (Device Owner only, skipping restrictions already matching desired state)
+        String unknownSourcesErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                 UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
                 policies.optBoolean("block_unknown_sources", false));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            String globalUnknownErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+            String globalUnknownErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                     UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
                     policies.optBoolean("block_unknown_sources", false));
             if (unknownSourcesErr == null) unknownSourcesErr = globalUnknownErr;
         }
 
-        String installAppsErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+        String installAppsErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                 UserManager.DISALLOW_INSTALL_APPS,
                 policies.optBoolean("block_app_installs", false));
 
-        String uninstallAppsErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+        String uninstallAppsErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                 UserManager.DISALLOW_UNINSTALL_APPS,
                 policies.optBoolean("block_app_uninstalls", false));
 
-        String usbTransferErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+        String usbTransferErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                 UserManager.DISALLOW_USB_FILE_TRANSFER,
                 policies.optBoolean("block_usb_transfer", false));
 
         boolean forceGps = policies.optBoolean("force_gps", false);
-        String forceGpsErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+        String forceGpsErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                 UserManager.DISALLOW_CONFIG_LOCATION,
                 forceGps);
         if (forceGps && isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -424,14 +442,16 @@ public class MdmPolicyManager {
 
         // Enforce Camera Block (block_camera)
         boolean blockCamera = policies.optBoolean("block_camera", false);
-        String cameraApplyError = applyCameraPolicy(dpm, adminComponent, isAdmin, isDeviceOwner, hasOwnerPrivilege, blockCamera);
+        String cameraApplyError = applyCameraPolicy(dpm, adminComponent, isAdmin, isDeviceOwner, hasOwnerPrivilege, currentRestrictions, blockCamera);
 
         // Enforce File Manager / Physical Media DLP
         boolean blockStorage = policies.optBoolean("block_file_manager", false);
-        String fileManagerErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner,
+        boolean storageStateDiffers = currentRestrictions == null
+                || currentRestrictions.getBoolean(UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, false) != blockStorage;
+        String fileManagerErr = applyUserRestriction(dpm, adminComponent, isDeviceOwner, currentRestrictions,
                 UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
                 blockStorage);
-        if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && (policiesChanged || storageStateDiffers)) {
             try {
                 dpm.setPackagesSuspended(adminComponent, FILE_MANAGER_PACKAGES, blockStorage);
             } catch (Exception e) {
@@ -440,18 +460,19 @@ public class MdmPolicyManager {
             }
         }
 
-        // Save App Whitelist
+        // Save App Whitelist only if changed
         if (policies.has("app_whitelist")) {
             try {
-                prefs.edit()
-                        .putString("app_whitelist", policies.opt("app_whitelist").toString())
-                        .apply();
+                String newWhitelist = policies.opt("app_whitelist").toString();
+                if (!newWhitelist.equals(prefs.getString("app_whitelist", ""))) {
+                    prefs.edit().putString("app_whitelist", newWhitelist).apply();
+                }
             } catch (Exception e) {
                 Log.w(TAG, "Failed saving app_whitelist: " + e.getMessage());
             }
         }
 
-        // Remote Lock / Warning Screen
+        // Remote Lock / Warning Screen (state-diffed)
         applyWarningScreenPolicy(context, dpm, adminComponent, isAdmin, isDeviceOwner, policies, prefs);
 
         // Build & persist evaluations + local UI status from real observed OS state
@@ -461,13 +482,21 @@ public class MdmPolicyManager {
                 uninstallAppsErr, usbTransferErr, forceGpsErr, fileManagerErr
         );
 
-        prefs.edit().putString(PREF_LAST_EVALUATIONS, evaluations.toString()).apply();
+        String newEvaluationsRaw = evaluations.toString();
+        boolean evalChanged = !newEvaluationsRaw.equals(previousEvaluationsRaw);
+        if (evalChanged) {
+            prefs.edit().putString(PREF_LAST_EVALUATIONS, newEvaluationsRaw).apply();
+        }
+        String newStatusRaw = prefs.getString(PREF_LAST_POLICY_STATUS, "");
+        boolean statusChanged = !newStatusRaw.equals(previousStatusRaw);
 
-        try {
-            Intent policyUpdatedIntent = new Intent(ACTION_POLICY_UPDATED);
-            policyUpdatedIntent.setPackage(pkg);
-            context.sendBroadcast(policyUpdatedIntent);
-        } catch (Exception ignored) {}
+        if (policiesChanged || evalChanged || statusChanged) {
+            try {
+                Intent policyUpdatedIntent = new Intent(ACTION_POLICY_UPDATED);
+                policyUpdatedIntent.setPackage(pkg);
+                context.sendBroadcast(policyUpdatedIntent);
+            } catch (Exception ignored) {}
+        }
 
         return evaluations;
     }
@@ -478,6 +507,7 @@ public class MdmPolicyManager {
             boolean isAdmin,
             boolean isDeviceOwner,
             boolean hasOwnerPrivilege,
+            Bundle currentRestrictions,
             boolean blockCamera
     ) {
         if (dpm == null) {
@@ -506,28 +536,35 @@ public class MdmPolicyManager {
         }
 
         try {
-            dpm.setCameraDisabled(adminComponent, blockCamera);
-            boolean actual = dpm.getCameraDisabled(adminComponent);
-            Log.i(TAG, "dpm.setCameraDisabled(" + blockCamera + ") -> observed getCameraDisabled=" + actual);
-
-            // Prevent Android 12+ Quick Settings camera privacy toggle from conflicting when Device Owner
-            if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                try {
-                    if (blockCamera) {
-                        dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CAMERA_TOGGLE);
-                    } else {
-                        dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CAMERA_TOGGLE);
-                    }
-                } catch (Exception toggleEx) {
-                    Log.w(TAG, "DISALLOW_CAMERA_TOGGLE update warning: " + toggleEx.getMessage());
+            boolean currentlyDisabled = dpm.getCameraDisabled(adminComponent);
+            if (currentlyDisabled != blockCamera) {
+                dpm.setCameraDisabled(adminComponent, blockCamera);
+                boolean actual = dpm.getCameraDisabled(adminComponent);
+                Log.i(TAG, "dpm.setCameraDisabled(" + blockCamera + ") -> observed getCameraDisabled=" + actual);
+                if (actual != blockCamera) {
+                    String mismatch = "setCameraDisabled(" + blockCamera + ") dipanggil tetapi getCameraDisabled mengembalikan " + actual;
+                    Log.e(TAG, mismatch);
+                    return mismatch;
                 }
             }
 
-            if (actual != blockCamera) {
-                String mismatch = "setCameraDisabled(" + blockCamera + ") dipanggil tetapi getCameraDisabled mengembalikan " + actual;
-                Log.e(TAG, mismatch);
-                return mismatch;
+            // Prevent Android 12+ Quick Settings camera privacy toggle from conflicting when Device Owner
+            if (isDeviceOwner && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                boolean toggleDisabled = currentRestrictions != null
+                        && currentRestrictions.getBoolean(UserManager.DISALLOW_CAMERA_TOGGLE, false);
+                if (toggleDisabled != blockCamera) {
+                    try {
+                        if (blockCamera) {
+                            dpm.addUserRestriction(adminComponent, UserManager.DISALLOW_CAMERA_TOGGLE);
+                        } else {
+                            dpm.clearUserRestriction(adminComponent, UserManager.DISALLOW_CAMERA_TOGGLE);
+                        }
+                    } catch (Exception toggleEx) {
+                        Log.w(TAG, "DISALLOW_CAMERA_TOGGLE update warning: " + toggleEx.getMessage());
+                    }
+                }
             }
+
             return null;
         } catch (SecurityException se) {
             String msg = "SecurityException pada setCameraDisabled(" + blockCamera + "): " + se.getMessage();
@@ -544,10 +581,14 @@ public class MdmPolicyManager {
             DevicePolicyManager dpm,
             ComponentName adminComponent,
             boolean isDeviceOwner,
+            Bundle currentRestrictions,
             String restriction,
             boolean enable
     ) {
         if (!isDeviceOwner || dpm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            return null;
+        }
+        if (currentRestrictions != null && currentRestrictions.getBoolean(restriction, false) == enable) {
             return null;
         }
         try {
@@ -575,59 +616,69 @@ public class MdmPolicyManager {
         boolean warningScreen = policies.optBoolean("warning_screen", false);
         String unlockPwd = policies.optString("warning_unlock_password", "");
         boolean wasLocked = prefs.getBoolean("is_locked", false);
+        String prevUnlockPwd = prefs.getString("warning_unlock_password", "");
 
         if (warningScreen) {
-            try {
-                prefs.edit()
-                        .putBoolean("is_locked", true)
-                        .putString("warning_unlock_password", unlockPwd)
-                        .apply();
-                syncBootMirror(context);
-
-                if (dpm != null && isDeviceOwner) {
-                    String[] lockPackages = new String[]{
-                            context.getPackageName(),
-                            "com.android.dialer",
-                            "com.google.android.dialer",
-                            "com.samsung.android.dialer"
-                    };
-                    dpm.setLockTaskPackages(adminComponent, lockPackages);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        dpm.setLockTaskFeatures(adminComponent, DevicePolicyManager.LOCK_TASK_FEATURE_NONE);
-                    }
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "Warning lock setup error: " + e.getMessage());
-            }
-
-            try {
-                Intent lockIntent = new Intent("com.projectr.agent.LOCK");
-                lockIntent.setPackage(context.getPackageName());
-                context.sendBroadcast(lockIntent);
-
-                Intent bringToFront = new Intent(context, MainActivity.class);
-                bringToFront.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-                context.startActivity(bringToFront);
-            } catch (Exception e) {
-                Log.w(TAG, "Failed launching warning lock UI: " + e.getMessage());
-            }
-
-            if (!wasLocked && dpm != null && (isAdmin || isDeviceOwner)) {
+            boolean stateOrPwdChanged = !wasLocked || !unlockPwd.equals(prevUnlockPwd);
+            if (stateOrPwdChanged) {
                 try {
-                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    prefs.edit()
+                            .putBoolean("is_locked", true)
+                            .putString("warning_unlock_password", unlockPwd)
+                            .apply();
+                    syncBootMirror(context);
+                } catch (Exception e) {
+                    Log.w(TAG, "Warning lock prefs error: " + e.getMessage());
+                }
+            }
+
+            if (!wasLocked) {
+                try {
+                    if (dpm != null && isDeviceOwner) {
+                        String[] lockPackages = new String[]{
+                                context.getPackageName(),
+                                "com.android.dialer",
+                                "com.google.android.dialer",
+                                "com.samsung.android.dialer"
+                        };
+                        dpm.setLockTaskPackages(adminComponent, lockPackages);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            dpm.setLockTaskFeatures(adminComponent, DevicePolicyManager.LOCK_TASK_FEATURE_NONE);
+                        }
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "Warning lock setup error: " + e.getMessage());
+                }
+
+                try {
+                    Intent lockIntent = new Intent("com.projectr.agent.LOCK");
+                    lockIntent.setPackage(context.getPackageName());
+                    context.sendBroadcast(lockIntent);
+
+                    Intent bringToFront = new Intent(context, MainActivity.class);
+                    bringToFront.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    context.startActivity(bringToFront);
+                } catch (Exception e) {
+                    Log.w(TAG, "Failed launching warning lock UI: " + e.getMessage());
+                }
+
+                if (dpm != null && (isAdmin || isDeviceOwner)) {
+                    try {
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            try {
+                                dpm.lockNow();
+                            } catch (Exception e) {
+                                Log.w(TAG, "Delayed dpm.lockNow failed: " + e.getMessage());
+                            }
+                        }, 500);
+                    } catch (Exception e) {
                         try {
                             dpm.lockNow();
-                        } catch (Exception e) {
-                            Log.w(TAG, "Delayed dpm.lockNow failed: " + e.getMessage());
-                        }
-                    }, 500);
-                } catch (Exception e) {
-                    try {
-                        dpm.lockNow();
-                    } catch (Exception ignored) {}
+                        } catch (Exception ignored) {}
+                    }
                 }
             }
-        } else {
+        } else if (wasLocked || prefs.contains("warning_unlock_password")) {
             try {
                 prefs.edit()
                         .putBoolean("is_locked", false)

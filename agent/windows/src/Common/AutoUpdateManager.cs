@@ -158,12 +158,28 @@ namespace ProjectR.Agent.Common
             }
             if (logger != null) logger("[AUTO-UPDATE] Verifikasi SHA-256 VALID (" + actualSha256.Substring(0, 12) + "...). Integritas terjamin.");
 
-            // Replace existing installer in updates folder
+            // Replace existing installer in updates folder and clean up older installers
             if (File.Exists(targetInstallerPath))
             {
                 try { File.Delete(targetInstallerPath); } catch { }
             }
             File.Move(tempDownloadPath, targetInstallerPath);
+
+            try
+            {
+                string updDir = Path.GetDirectoryName(targetInstallerPath);
+                if (!string.IsNullOrEmpty(updDir) && Directory.Exists(updDir))
+                {
+                    foreach (string oldFile in Directory.GetFiles(updDir, "ProjectR-Agent-Setup-*"))
+                    {
+                        if (!string.Equals(oldFile, targetInstallerPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Delete(oldFile); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
 
             if (logger != null) logger("[AUTO-UPDATE] Meluncurkan silent upgrade: " + targetInstallerPath + " /VERYSILENT /SUPPRESSMSGBOXES /NORESTART");
 

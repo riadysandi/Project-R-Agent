@@ -12,18 +12,22 @@ import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import org.json.JSONObject;
 
+import java.lang.ref.WeakReference;
+
 public class WebAppInterface {
-    private final MainActivity activity;
+    private final WeakReference<MainActivity> activityRef;
+    private final Context appContext;
 
     public WebAppInterface(MainActivity activity) {
-        this.activity = activity;
+        this.activityRef = new WeakReference<>(activity);
+        this.appContext = activity.getApplicationContext();
     }
 
     @JavascriptInterface
     public String getAgentConfig() {
         try {
             JSONObject obj = new JSONObject();
-            SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+            SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
 
             String tag = prefs.getString("asset_tag", "").trim();
             boolean isEnrolled = prefs.getBoolean("is_enrolled", false) && !tag.isEmpty();
@@ -34,11 +38,11 @@ public class WebAppInterface {
             obj.put("serverUrl", serverUrl);
             obj.put("token", token);
             obj.put("assetTag", tag);
-            obj.put("deviceId", NetworkHelper.getDeviceId(activity));
+            obj.put("deviceId", NetworkHelper.getDeviceId(appContext));
             obj.put("hostname", NetworkHelper.getHostname());
             obj.put("model", Build.MANUFACTURER.toUpperCase() + " " + Build.MODEL);
             obj.put("androidVersion", "Android " + Build.VERSION.RELEASE);
-            obj.put("version", NetworkHelper.getAppVersion(activity));
+            obj.put("version", NetworkHelper.getAppVersion(appContext));
             obj.put("isAdminActive", isDeviceAdminActive());
             obj.put("isOwnerActive", isDeviceOwnerActive());
             obj.put("isLocked", prefs.getBoolean("is_locked", false));
@@ -46,7 +50,7 @@ public class WebAppInterface {
             obj.put("lastHeartbeatAttemptMs", prefs.getLong(HeartbeatService.PREF_LAST_HEARTBEAT_ATTEMPT_MS, 0L));
             obj.put("heartbeatIntervalSec", prefs.getInt(HeartbeatService.PREF_HEARTBEAT_INTERVAL_SEC, 60));
             obj.put("serviceRunning", HeartbeatService.isServiceRunning());
-            obj.put("policyStatus", MdmPolicyManager.getPolicyStatusJson(activity));
+            obj.put("policyStatus", MdmPolicyManager.getPolicyStatusJson(appContext));
 
             return obj.toString();
         } catch (Exception e) {
@@ -56,7 +60,7 @@ public class WebAppInterface {
 
     @JavascriptInterface
     public void enroll(String serverUrl, String tag) {
-        SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+        SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
         String token = prefs.getString("token", NetworkHelper.DEFAULT_TOKEN);
         if (token == null || token.trim().isEmpty()) {
             token = NetworkHelper.DEFAULT_TOKEN;
@@ -85,11 +89,11 @@ public class WebAppInterface {
                 String cleanUrl = serverUrl.trim().replaceAll("/+$", "");
                 String cleanTag = tag.trim();
 
-                JSONObject resp = NetworkHelper.registerDevice(activity, cleanUrl, cleanToken, cleanTag);
+                JSONObject resp = NetworkHelper.registerDevice(appContext, cleanUrl, cleanToken, cleanTag);
                 String status = resp.optString("status", "");
 
                 if ("success".equalsIgnoreCase(status) || "ok".equalsIgnoreCase(status) || resp.has("device_id")) {
-                    SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+                    SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
                     prefs.edit()
                             .putBoolean("is_enrolled", true)
                             .putBoolean(MdmPolicyManager.PREF_MDM_UNENROLLED, false)
@@ -98,9 +102,9 @@ public class WebAppInterface {
                             .putString("asset_tag", cleanTag)
                             .apply();
 
-                    MdmPolicyManager.syncBootMirror(activity);
-                    WatchdogJobService.schedulePeriodic(activity);
-                    HeartbeatService.triggerImmediateSync(activity);
+                    MdmPolicyManager.syncBootMirror(appContext);
+                    WatchdogJobService.schedulePeriodic(appContext);
+                    HeartbeatService.triggerImmediateSync(appContext);
                     callback("onEnrollComplete", true, "Perangkat berhasil didaftarkan ke server Project R!");
                 } else {
                     String msg = resp.optString("message", resp.optString("response", "Gagal mendaftarkan perangkat. Periksa token dan URL server."));
@@ -116,7 +120,7 @@ public class WebAppInterface {
     public void syncNow() {
         new Thread(() -> {
             try {
-                SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+                SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
                 String serverUrl = prefs.getString("server_url", "").trim();
                 String token = prefs.getString("token", NetworkHelper.DEFAULT_TOKEN).trim();
                 String tag = prefs.getString("asset_tag", "").trim();
@@ -126,36 +130,37 @@ public class WebAppInterface {
                     return;
                 }
 
-                JSONObject resp = NetworkHelper.sendHeartbeat(activity, serverUrl, token, tag);
+                JSONObject resp = NetworkHelper.sendHeartbeat(appContext, serverUrl, token, tag);
                 String status = resp.optString("status", "");
 
                 if (!"ok".equalsIgnoreCase(status) && !"success".equalsIgnoreCase(status)) {
                     // Auto-register device if unlinked or unrecognized
                     try {
-                        JSONObject reg = NetworkHelper.registerDevice(activity, serverUrl, token, tag);
+                        JSONObject reg = NetworkHelper.registerDevice(appContext, serverUrl, token, tag);
                         String regStatus = reg.optString("status", "");
                         if ("success".equalsIgnoreCase(regStatus) || "ok".equalsIgnoreCase(regStatus) || reg.has("device_id")) {
                             prefs.edit().putBoolean("is_enrolled", true).apply();
-                            MdmPolicyManager.syncBootMirror(activity);
-                            resp = NetworkHelper.sendHeartbeat(activity, serverUrl, token, tag);
+                            MdmPolicyManager.syncBootMirror(appContext);
+                            resp = NetworkHelper.sendHeartbeat(appContext, serverUrl, token, tag);
                             status = resp.optString("status", "");
                         }
                     } catch (Exception ignored) {}
                 }
 
                 if ("ok".equalsIgnoreCase(status) || "success".equalsIgnoreCase(status)) {
-                    if (MdmPolicyManager.handlePendingActions(activity, resp.optJSONArray("pending_actions"))) {
+                    if (MdmPolicyManager.handlePendingActions(appContext, resp.optJSONArray("pending_actions"))) {
                         try {
-                            NetworkHelper.sendHeartbeat(activity, serverUrl, token, tag, null, true);
+                            NetworkHelper.sendHeartbeat(appContext, serverUrl, token, tag, null, true);
                         } catch (Exception ignored) {}
+                        HeartbeatService.stopServiceCleanly(appContext);
                         callback("onSyncComplete", true, "Perangkat dilepas dari manajemen MDM (Aplikasi Biasa).");
                         return;
                     }
-                    if (!MdmPolicyManager.isMdmUnenrolledAndUnprivileged(activity) && resp.has("policies")) {
-                        org.json.JSONArray evals = MdmPolicyManager.applyAndEvaluatePolicies(activity, resp.getJSONObject("policies"));
+                    if (!MdmPolicyManager.isMdmUnenrolledAndUnprivileged(appContext) && resp.has("policies")) {
+                        org.json.JSONArray evals = MdmPolicyManager.applyAndEvaluatePolicies(appContext, resp.getJSONObject("policies"));
                         if (evals.length() > 0) {
                             try {
-                                NetworkHelper.sendHeartbeat(activity, serverUrl, token, tag, evals);
+                                NetworkHelper.sendHeartbeat(appContext, serverUrl, token, tag, evals);
                             } catch (Exception ignored) {}
                         }
                     }
@@ -179,7 +184,7 @@ public class WebAppInterface {
                     return;
                 }
 
-                SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+                SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
                 String serverUrl = prefs.getString("server_url", "").trim();
                 String token = prefs.getString("token", "");
                 if (serverUrl.isEmpty()) {
@@ -188,12 +193,12 @@ public class WebAppInterface {
                 }
                 String cleanTag = newTag.trim();
 
-                JSONObject resp = NetworkHelper.updateTag(activity, serverUrl, token, cleanTag);
+                JSONObject resp = NetworkHelper.updateTag(appContext, serverUrl, token, cleanTag);
                 String status = resp.optString("status", "");
 
                 if ("success".equalsIgnoreCase(status) || "ok".equalsIgnoreCase(status)) {
                     prefs.edit().putString("asset_tag", cleanTag).apply();
-                    MdmPolicyManager.syncBootMirror(activity);
+                    MdmPolicyManager.syncBootMirror(appContext);
                     callback("onSaveTagComplete", true, "Nomor Asset berhasil diperbarui di server!");
                 } else {
                     String msg = resp.optString("message", "Gagal memperbarui TAG.");
@@ -201,9 +206,9 @@ public class WebAppInterface {
                 }
             } catch (Exception e) {
                 // If offline, save locally
-                SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+                SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
                 prefs.edit().putString("asset_tag", newTag.trim()).apply();
-                MdmPolicyManager.syncBootMirror(activity);
+                MdmPolicyManager.syncBootMirror(appContext);
                 callback("onSaveTagComplete", true, "TAG disimpan lokal (Offline). Akan disinkronkan saat online.");
             }
         }).start();
@@ -211,16 +216,18 @@ public class WebAppInterface {
 
     @JavascriptInterface
     public void requestDeviceAdmin() {
-        activity.runOnUiThread(() -> {
+        MainActivity act = activityRef.get();
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        act.runOnUiThread(() -> {
             try {
-                DevicePolicyManager dpm = (DevicePolicyManager) activity.getSystemService(Context.DEVICE_POLICY_SERVICE);
-                ComponentName adminComponent = new ComponentName(activity, ProjectRDeviceAdminReceiver.class);
-                if (!dpm.isAdminActive(adminComponent)) {
+                DevicePolicyManager dpm = (DevicePolicyManager) appContext.getSystemService(Context.DEVICE_POLICY_SERVICE);
+                ComponentName adminComponent = new ComponentName(appContext, ProjectRDeviceAdminReceiver.class);
+                if (dpm != null && !dpm.isAdminActive(adminComponent)) {
                     Intent intent = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
                     intent.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent);
                     intent.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
                             "Aktifkan Project R Device Admin untuk melindungi perangkat dari uninstalasi dan mengaktifkan penguncian darurat IT.");
-                    activity.startActivity(intent);
+                    act.startActivity(intent);
                 }
             } catch (Exception ignored) {}
         });
@@ -229,9 +236,9 @@ public class WebAppInterface {
     @JavascriptInterface
     public boolean isDeviceAdminActive() {
         try {
-            DevicePolicyManager dpm = (DevicePolicyManager) activity.getSystemService(Context.DEVICE_POLICY_SERVICE);
-            ComponentName adminComponent = new ComponentName(activity, ProjectRDeviceAdminReceiver.class);
-            return dpm.isAdminActive(adminComponent);
+            DevicePolicyManager dpm = (DevicePolicyManager) appContext.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName adminComponent = new ComponentName(appContext, ProjectRDeviceAdminReceiver.class);
+            return dpm != null && dpm.isAdminActive(adminComponent);
         } catch (Exception e) {
             return false;
         }
@@ -240,8 +247,8 @@ public class WebAppInterface {
     @JavascriptInterface
     public boolean isDeviceOwnerActive() {
         try {
-            DevicePolicyManager dpm = (DevicePolicyManager) activity.getSystemService(Context.DEVICE_POLICY_SERVICE);
-            return dpm.isDeviceOwnerApp(activity.getPackageName());
+            DevicePolicyManager dpm = (DevicePolicyManager) appContext.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            return dpm != null && dpm.isDeviceOwnerApp(appContext.getPackageName());
         } catch (Exception e) {
             return false;
         }
@@ -257,7 +264,7 @@ public class WebAppInterface {
                 }
 
                 String cleanPin = pin.trim();
-                SharedPreferences prefs = activity.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
+                SharedPreferences prefs = appContext.getSharedPreferences("project_r_prefs", Context.MODE_PRIVATE);
                 String serverUrl = prefs.getString("server_url", "").trim();
                 String cachedPin = prefs.getString("warning_unlock_password", null);
 
@@ -266,13 +273,13 @@ public class WebAppInterface {
 
                 if (!serverUrl.isEmpty()) {
                     try {
-                        JSONObject resp = NetworkHelper.unlockScreen(activity, serverUrl, cleanPin);
+                        JSONObject resp = NetworkHelper.unlockScreen(appContext, serverUrl, cleanPin);
                         String status = resp.optString("status", "");
                         if ("success".equalsIgnoreCase(status) || "ok".equalsIgnoreCase(status)) {
                             unlocked = true;
                             responseMessage = resp.optString("message", "Layar perangkat berhasil dibuka kuncinya.");
                             if (resp.has("policies")) {
-                                HeartbeatService.applyPolicies(activity, resp.getJSONObject("policies"));
+                                HeartbeatService.applyPolicies(appContext, resp.getJSONObject("policies"));
                             }
                         } else {
                             responseMessage = resp.optString("message", "PIN unlock atau token tidak valid.");
@@ -297,11 +304,12 @@ public class WebAppInterface {
                             .putBoolean("is_locked", false)
                             .remove("warning_unlock_password")
                             .apply();
-                    MdmPolicyManager.syncBootMirror(activity);
+                    MdmPolicyManager.syncBootMirror(appContext);
 
                     // Send unlock broadcast
                     Intent unlockIntent = new Intent("com.projectr.agent.UNLOCK");
-                    activity.sendBroadcast(unlockIntent);
+                    unlockIntent.setPackage(appContext.getPackageName());
+                    appContext.sendBroadcast(unlockIntent);
 
                     callback("onUnlockAttemptResult", true, responseMessage);
                 } else {
@@ -319,16 +327,21 @@ public class WebAppInterface {
             if (phoneNumber == null || phoneNumber.trim().isEmpty()) {
                 return;
             }
+            MainActivity act = activityRef.get();
+            if (act == null || act.isFinishing() || act.isDestroyed()) return;
             Intent intent = new Intent(Intent.ACTION_DIAL);
             intent.setData(Uri.parse("tel:" + phoneNumber.trim()));
-            activity.startActivity(intent);
+            act.startActivity(intent);
         } catch (Exception ignored) {}
     }
 
     private void callback(String funcName, boolean success, String message) {
         new Handler(Looper.getMainLooper()).post(() -> {
-            String escapedMsg = message.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
-            activity.runJs("if (typeof " + funcName + " === 'function') { " + funcName + "(" + success + ", '" + escapedMsg + "'); }");
+            MainActivity act = activityRef.get();
+            if (act == null || act.isFinishing() || act.isDestroyed()) return;
+            String safeMsg = message != null ? message : "";
+            String escapedMsg = safeMsg.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
+            act.runJs("if (typeof " + funcName + " === 'function') { " + funcName + "(" + success + ", '" + escapedMsg + "'); }");
         });
     }
 }

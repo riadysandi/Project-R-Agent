@@ -145,6 +145,35 @@ namespace ProjectR.Agent.Common
         private const uint NORMAL_PRIORITY_CLASS = 0x00000020;
         private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 
+        private static readonly object _stateLock = new object();
+        private static readonly System.Collections.Generic.Dictionary<string, DateTime> _nextRetryUtc = new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, int> _failCounts = new System.Collections.Generic.Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.Dictionary<string, DateTime> _lastLaunchUtc = new System.Collections.Generic.Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+        private static readonly System.Collections.Generic.HashSet<string> _loggedMissing = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static bool _loggedNoActiveSession = false;
+
+        private static void RecordLaunchFailure(string processName)
+        {
+            lock (_stateLock)
+            {
+                int count = 0;
+                _failCounts.TryGetValue(processName, out count);
+                count++;
+                _failCounts[processName] = count;
+                int backoffSec = Math.Min(600, 60 * (1 << Math.Min(count - 1, 3)));
+                _nextRetryUtc[processName] = DateTime.UtcNow.AddSeconds(backoffSec);
+            }
+        }
+
+        private static void RecordLaunchReset(string processName)
+        {
+            lock (_stateLock)
+            {
+                _failCounts[processName] = 0;
+                _nextRetryUtc.Remove(processName);
+            }
+        }
+
         /// <summary>
         /// Cleans up any stale processes in Session 0, and ensures the target process is running
         /// inside the active interactive user console session.
@@ -153,7 +182,18 @@ namespace ProjectR.Agent.Common
         {
             try
             {
-                if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return false;
+                if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath))
+                {
+                    lock (_stateLock)
+                    {
+                        if (_loggedMissing.Add(processName) && logger != null)
+                        {
+                            logger("[SESSION] Executable tidak ditemukan (" + processName + "): " + (exePath ?? ""));
+                        }
+                    }
+                    return false;
+                }
+                lock (_stateLock) { _loggedMissing.Remove(processName); }
 
                 // 1. Check if process is already running in ANY user session
                 try
@@ -181,10 +221,29 @@ namespace ProjectR.Agent.Common
 
                     if (alreadyRunning)
                     {
+                        RecordLaunchReset(processName);
+                        _loggedNoActiveSession = false;
                         return true; // Already running in user session! Do not touch or spawn duplicates!
                     }
                 }
                 catch { }
+
+                // Rate-limit / backoff if previous launch failed or exited immediately
+                lock (_stateLock)
+                {
+                    DateTime nextRetry;
+                    if (_nextRetryUtc.TryGetValue(processName, out nextRetry) && DateTime.UtcNow < nextRetry)
+                    {
+                        return false;
+                    }
+                    DateTime lastLaunch;
+                    if (_lastLaunchUtc.TryGetValue(processName, out lastLaunch) && (DateTime.UtcNow - lastLaunch).TotalSeconds < 90)
+                    {
+                        // Process exited within 90s of launch; back off before retrying
+                        RecordLaunchFailure(processName);
+                        return false;
+                    }
+                }
 
                 // 2. Query active user console session, falling back to any active RDP/interactive session
                 uint activeSessionId = WTSGetActiveConsoleSessionId();
@@ -223,9 +282,14 @@ namespace ProjectR.Agent.Common
 
                     if (!hasToken)
                     {
-                        if (logger != null) logger("WTSQueryUserToken failed for Session " + activeSessionId + " (Error: " + Marshal.GetLastWin32Error() + ")");
+                        if (!_loggedNoActiveSession)
+                        {
+                            _loggedNoActiveSession = true;
+                            if (logger != null) logger("[SESSION] Belum ada sesi user interaktif aktif (Session " + activeSessionId + ", Win32=" + Marshal.GetLastWin32Error() + ").");
+                        }
                         return false;
                     }
+                    _loggedNoActiveSession = false;
 
                     if (!DuplicateTokenEx(hUserToken, MAXIMUM_ALLOWED, IntPtr.Zero, SecurityImpersonation, TokenPrimary, out hPrimaryToken))
                     {
@@ -272,6 +336,7 @@ namespace ProjectR.Agent.Common
 
                     if (ok)
                     {
+                        lock (_stateLock) { _lastLaunchUtc[processName] = DateTime.UtcNow; }
                         if (logger != null) logger(processName + " successfully launched in User Session " + activeSessionId + " (PID: " + pi.dwProcessId + ").");
                         if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
                         if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
@@ -280,6 +345,7 @@ namespace ProjectR.Agent.Common
                     else
                     {
                         int err = Marshal.GetLastWin32Error();
+                        RecordLaunchFailure(processName);
                         if (logger != null) logger("CreateProcessAsUser for " + processName + " failed with Win32 error code: " + err);
                     }
                 }
@@ -319,10 +385,12 @@ namespace ProjectR.Agent.Common
                 return false;
             }
 
+            // Do NOT pass --token on command line (avoid CLI/WMI token exposure and run_remote.cmd);
+            // ProjectRRemoteAgent reads Token directly from %ProgramData%\ProjectR\Agent\agent.json.
             string args = "";
             if (!string.IsNullOrEmpty(serverUrl) || !string.IsNullOrEmpty(deviceId))
             {
-                args = string.Format("--server \"{0}\" --device-id \"{1}\" --token \"{2}\"", serverUrl ?? "", deviceId ?? "", token ?? "");
+                args = string.Format("--server \"{0}\" --device-id \"{1}\"", serverUrl ?? "", deviceId ?? "");
             }
             return EnsureProcessRunningInSession(remoteAgentExe, args, "ProjectRRemoteAgent", logger);
         }

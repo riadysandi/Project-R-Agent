@@ -12,6 +12,8 @@ import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import androidx.core.content.ContextCompat;
@@ -24,19 +26,18 @@ import java.util.List;
 
 public class LocationHelper {
     private static final String TAG = "LocationHelper";
-    private static Location lastKnownFix = null;
-    private static long lastFixTime = 0;
-    private static boolean isListening = false;
+    private static final long SINGLE_FIX_TIMEOUT_MS = 10_000L;
+    private static final long MIN_ACTIVE_REQUEST_GAP_MS = 30_000L;
+
+    private static volatile Location lastKnownFix = null;
+    private static volatile long lastFixTime = 0L;
+    private static volatile long lastSingleRequestMs = 0L;
+    private static volatile LocationListener activeSingleListener = null;
 
     private static final LocationListener locationListener = new LocationListener() {
         @Override
         public void onLocationChanged(Location location) {
-            if (location != null) {
-                lastKnownFix = location;
-                lastFixTime = System.currentTimeMillis();
-                Log.d(TAG, "Location updated via listener: " + location.getLatitude() + ", " + location.getLongitude()
-                        + " (" + location.getProvider() + ", acc=" + location.getAccuracy() + "m)");
-            }
+            updateCachedFix(location, "listener");
         }
 
         @Override
@@ -49,34 +50,108 @@ public class LocationHelper {
         public void onProviderDisabled(String provider) {}
     };
 
+    private static void updateCachedFix(Location location, String source) {
+        if (location == null) return;
+        lastKnownFix = location;
+        lastFixTime = System.currentTimeMillis();
+        Log.d(TAG, "Location updated (" + source + "): " + location.getLatitude() + ", " + location.getLongitude()
+                + " (" + location.getProvider() + ", acc=" + location.getAccuracy() + "m)");
+    }
+
     /**
-     * Start background location listener if permissions allow.
+     * Triggers a single on-demand location refresh if no recent fix exists,
+     * avoiding continuous 30s GPS radio polling across the process lifetime.
      */
     @SuppressLint("MissingPermission")
     public static void ensureLocationUpdates(Context context) {
-        if (!hasLocationPermission(context)) {
+        if (context == null || !hasLocationPermission(context)) {
             return;
         }
+        long intervalSec = Math.max(15, MdmPolicyManager.getBootConfigPrefs(context)
+                .getInt(HeartbeatService.PREF_HEARTBEAT_INTERVAL_SEC, 60));
+        long staleThresholdMs = Math.max(60_000L, intervalSec * 1000L);
+        if (lastKnownFix != null && (System.currentTimeMillis() - lastFixTime) < staleThresholdMs) {
+            return;
+        }
+        requestSingleFix(context.getApplicationContext(), staleThresholdMs);
+    }
 
+    @SuppressLint("MissingPermission")
+    private static synchronized void requestSingleFix(Context context, long minIntervalMs) {
+        long now = System.currentTimeMillis();
+        long minGapMs = Math.max(MIN_ACTIVE_REQUEST_GAP_MS, minIntervalMs / 2L);
+        if (now - lastSingleRequestMs < minGapMs) {
+            return;
+        }
         try {
             LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
-            if (lm == null || isListening) return;
+            if (lm == null) return;
 
-            Looper looper = Looper.getMainLooper();
+            String provider = null;
             if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 30000, 10, locationListener, looper);
-                isListening = true;
+                provider = LocationManager.GPS_PROVIDER;
+            } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                provider = LocationManager.NETWORK_PROVIDER;
             }
-            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 30000, 10, locationListener, looper);
-                isListening = true;
-            }
-            if (lm.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
-                lm.requestLocationUpdates(LocationManager.PASSIVE_PROVIDER, 30000, 10, locationListener, looper);
-                isListening = true;
+            if (provider == null) return;
+
+            lastSingleRequestMs = now;
+            final String chosenProvider = provider;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                CancellationSignal signal = new CancellationSignal();
+                new Handler(Looper.getMainLooper()).postDelayed(signal::cancel, SINGLE_FIX_TIMEOUT_MS);
+                lm.getCurrentLocation(
+                        chosenProvider,
+                        signal,
+                        context.getMainExecutor(),
+                        loc -> updateCachedFix(loc, "getCurrentLocation")
+                );
+            } else {
+                stopLocationUpdates(context);
+                LocationListener oneShot = new LocationListener() {
+                    @Override
+                    public void onLocationChanged(Location location) {
+                        updateCachedFix(location, "singleUpdate");
+                        stopLocationUpdates(context);
+                    }
+
+                    @Override
+                    public void onStatusChanged(String p, int status, Bundle extras) {}
+
+                    @Override
+                    public void onProviderEnabled(String p) {}
+
+                    @Override
+                    public void onProviderDisabled(String p) {}
+                };
+                activeSingleListener = oneShot;
+                lm.requestSingleUpdate(chosenProvider, oneShot, Looper.getMainLooper());
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    if (activeSingleListener == oneShot) {
+                        stopLocationUpdates(context);
+                    }
+                }, SINGLE_FIX_TIMEOUT_MS);
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to start location updates: " + e.getMessage());
+            Log.w(TAG, "Failed requesting single location fix: " + e.getMessage());
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    public static synchronized void stopLocationUpdates(Context context) {
+        if (context == null) return;
+        try {
+            LocationManager lm = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+            if (lm != null) {
+                try { lm.removeUpdates(locationListener); } catch (Exception ignored) {}
+                if (activeSingleListener != null) {
+                    try { lm.removeUpdates(activeSingleListener); } catch (Exception ignored) {}
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            activeSingleListener = null;
         }
     }
 
