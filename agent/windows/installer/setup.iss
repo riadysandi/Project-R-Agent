@@ -94,7 +94,9 @@ Filename: "taskkill.exe"; Parameters: "/F /IM ProjectRRemoteAgent.exe"; Flags: r
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{commonappdata}\ProjectR"
+Type: filesandordirs; Name: "C:\ProjectR"
 Type: filesandordirs; Name: "{app}"
+Type: files; Name: "{sys}\drivers\etc\hosts.projectr.bak"
 
 [Code]
 var

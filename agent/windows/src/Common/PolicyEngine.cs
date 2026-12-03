@@ -1229,18 +1229,39 @@ namespace ProjectR.Agent.Common
                 }
                 catch { }
 
-                // 6. Remove Project R Hosts Blocker & DoH Policies
+                // 6. Remove Project R Hosts Blocker, backup & DoH Policies
                 try
                 {
                     RemoveHostsBlockerArtifacts();
+                    string hostsBakPath = GetHostsFilePath() + ".projectr.bak";
+                    if (File.Exists(hostsBakPath))
+                    {
+                        try { File.Delete(hostsBakPath); } catch { }
+                    }
                 }
                 catch { }
 
-                // 7. Remove WarningLock & legacy scheduled tasks / runner scripts
+                // 7. Remove WarningLock, Run entries & legacy scheduled tasks / runner scripts
                 try
                 {
                     DeleteWarningLockArtifacts();
                     CleanLegacyArtifacts();
+                    using (RegistryKey rkRun = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", true))
+                    {
+                        if (rkRun != null)
+                        {
+                            rkRun.DeleteValue("ProjectRManager", false);
+                            rkRun.DeleteValue("ProjectRRemoteAgent", false);
+                        }
+                    }
+                    using (RegistryKey rkRun32 = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", true))
+                    {
+                        if (rkRun32 != null)
+                        {
+                            rkRun32.DeleteValue("ProjectRManager", false);
+                            rkRun32.DeleteValue("ProjectRRemoteAgent", false);
+                        }
+                    }
                 }
                 catch { }
             }
