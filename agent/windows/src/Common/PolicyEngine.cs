@@ -535,23 +535,7 @@ namespace ProjectR.Agent.Common
             }
             catch { }
 
-            // 4. Prevent Auto Reboot with Logged-on Users
-            try
-            {
-                using (RegistryKey wu = Registry.LocalMachine.CreateSubKey(@"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU"))
-                {
-                    if (wu != null)
-                    {
-                        if (policies.prevent_auto_reboot)
-                            wu.SetValue("NoAutoRebootWithLoggedOnUsers", 1, RegistryValueKind.DWord);
-                        else
-                            wu.DeleteValue("NoAutoRebootWithLoggedOnUsers", false);
-                    }
-                }
-            }
-            catch { }
-
-            // 5. Centralized Super Admin & User Privileges
+            // 4. Centralized Super Admin & User Privileges
             try
             {
                 ApplySuperAdminPolicies(policies);
@@ -980,39 +964,7 @@ namespace ProjectR.Agent.Common
                 });
             }
 
-            // 2. Windows Update Auto Reboot Prevention Evaluation
-            try
-            {
-                object noRebootVal = null;
-                using (RegistryKey wu = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", false))
-                {
-                    if (wu != null) noRebootVal = wu.GetValue("NoAutoRebootWithLoggedOnUsers");
-                }
-                bool isPrevented = noRebootVal != null && Convert.ToInt32(noRebootVal) == 1;
-                bool matches = (isPrevented == policies.prevent_auto_reboot);
-
-                list.Add(new PolicyEvaluationItem
-                {
-                    control = "prevent_auto_reboot",
-                    desired = policies.prevent_auto_reboot ? "prevented" : "default",
-                    observed = isPrevented ? "prevented" : "default",
-                    compliant = matches,
-                    evidence = string.Format("NoAutoRebootWithLoggedOnUsers={0}", noRebootVal ?? 0)
-                });
-            }
-            catch (Exception ex)
-            {
-                list.Add(new PolicyEvaluationItem
-                {
-                    control = "prevent_auto_reboot",
-                    desired = policies.prevent_auto_reboot ? "prevented" : "default",
-                    observed = "error",
-                    compliant = false,
-                    evidence = ex.Message
-                });
-            }
-
-            // 3. Task Manager Policy Evaluation
+            // 2. Task Manager Policy Evaluation
             try
             {
                 object taskMgrVal = null;
@@ -1148,6 +1100,10 @@ namespace ProjectR.Agent.Common
                         expPol.DeleteValue("DisallowRun", false);
                         try { expPol.DeleteSubKeyTree("DisallowRun", false); } catch { }
                     }
+                }
+                using (RegistryKey wu = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", true))
+                {
+                    if (wu != null) wu.DeleteValue("NoAutoRebootWithLoggedOnUsers", false);
                 }
 
                 // 1. Clean up hosts file (completely remove Project R managed blocklist entries)

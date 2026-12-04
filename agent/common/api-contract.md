@@ -138,7 +138,6 @@ Sent every 60 seconds (configurable from portal settings).
     "block_usb": true,
     "disable_taskmgr": false,
     "disable_cmd": false,
-    "prevent_auto_reboot": true,
     "block_camera": false,
     "enforce_screen_lock": true,
     "block_factory_reset": true,

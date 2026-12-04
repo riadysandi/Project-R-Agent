@@ -60,7 +60,6 @@ namespace ProjectR.Agent.Common
         public bool usb_read_only { get; set; }
         public bool disable_taskmgr { get; set; }
         public bool disable_cmd { get; set; }
-        public bool prevent_auto_reboot { get; set; }
         public bool warning_screen { get; set; }
         public string warning_unlock_password { get; set; }
         public bool browser_monitor_enabled { get; set; }
