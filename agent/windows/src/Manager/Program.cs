@@ -30,7 +30,7 @@ namespace ProjectR.Agent.Manager
                 {
                     string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ProjectR", "Agent");
                     Directory.CreateDirectory(logDir);
-                    File.AppendAllText(Path.Combine(logDir, "mgr_err.txt"), "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] AppDomain UnhandledException: " + (e.ExceptionObject != null ? e.ExceptionObject.ToString() : "null") + Environment.NewLine);
+                    AgentConfig.AppendRotatingLog("mgr_err.txt", "AppDomain UnhandledException: " + (e.ExceptionObject != null ? e.ExceptionObject.ToString() : "null"), 2 * 1024 * 1024);
                 }
                 catch { }
             };
@@ -42,7 +42,7 @@ namespace ProjectR.Agent.Manager
                 {
                     string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ProjectR", "Agent");
                     Directory.CreateDirectory(logDir);
-                    File.AppendAllText(Path.Combine(logDir, "mgr_err.txt"), "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] DispatcherUnhandledException: " + (e.Exception != null ? e.Exception.ToString() : "null") + Environment.NewLine);
+                    AgentConfig.AppendRotatingLog("mgr_err.txt", "DispatcherUnhandledException: " + (e.Exception != null ? e.Exception.ToString() : "null"), 2 * 1024 * 1024);
                 }
                 catch { }
                 e.Handled = true; // Prevent crash!
@@ -114,7 +114,7 @@ namespace ProjectR.Agent.Manager
                     try
                     {
                         string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ProjectR", "Agent");
-                        File.AppendAllText(Path.Combine(logDir, "mgr_err.txt"), "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] Watcher exiting: another instance holds mutex." + Environment.NewLine);
+                        AgentConfig.AppendRotatingLog("mgr_err.txt", "Watcher exiting: another instance holds mutex.", 2 * 1024 * 1024);
                     }
                     catch { }
                     return;
@@ -123,7 +123,7 @@ namespace ProjectR.Agent.Manager
                 try
                 {
                     string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ProjectR", "Agent");
-                    File.AppendAllText(Path.Combine(logDir, "mgr_err.txt"), "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] Watcher starting in Session " + currentSessionId + "..." + Environment.NewLine);
+                    AgentConfig.AppendRotatingLog("mgr_err.txt", "Watcher starting in Session " + currentSessionId + "...", 2 * 1024 * 1024);
                     app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                     LockWatcherContext watcher = new LockWatcherContext();
                     app.Run();
@@ -133,7 +133,7 @@ namespace ProjectR.Agent.Manager
                     try
                     {
                         string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ProjectR", "Agent");
-                        File.AppendAllText(Path.Combine(logDir, "mgr_err.txt"), "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] Watcher Exception: " + ex.ToString() + Environment.NewLine);
+                        AgentConfig.AppendRotatingLog("mgr_err.txt", "Watcher Exception: " + ex.ToString(), 2 * 1024 * 1024);
                     }
                     catch { }
                 }
@@ -1434,7 +1434,7 @@ namespace ProjectR.Agent.Manager
                         try
                         {
                             string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ProjectR", "Agent");
-                            File.AppendAllText(Path.Combine(logDir, "mgr_err.txt"), "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] LockWindow shown on display. PIN=" + state.UnlockPassword + Environment.NewLine);
+                            AgentConfig.AppendRotatingLog("mgr_err.txt", "LockWindow shown on display.", 2 * 1024 * 1024);
                         }
                         catch { }
                     }

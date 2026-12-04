@@ -47,6 +47,7 @@ $serviceRefs = @(
     "System.Core.dll",
     "System.Data.dll",
     "System.Management.dll",
+    "System.Security.dll",
     "System.ServiceProcess.dll",
     "System.Web.Extensions.dll"
 )
@@ -86,10 +87,12 @@ foreach ($arch in $archs) {
     $agentExe = Join-Path $binDir "ProjectRAgent-$arch.exe"
     $agentCmd = "& `"$csc`" /nologo /t:exe /platform:$arch /optimize+ $iconArg /out:`"$agentExe`" $serviceRefArgs " + ($serviceFiles | ForEach-Object { "`"$_`"" } | Out-String).Replace("`r`n", " ")
     Invoke-Expression $agentCmd
+    if ($LASTEXITCODE -ne 0) { throw "Kompilasi ProjectRAgent-$arch.exe gagal (exit code $LASTEXITCODE)" }
 
     $managerExe = Join-Path $binDir "ProjectRManager-$arch.exe"
     $managerCmd = "& `"$csc`" /nologo /t:winexe /platform:$arch /optimize+ $iconArg /out:`"$managerExe`" $managerRefArgs " + ($managerFiles | ForEach-Object { "`"$_`"" } | Out-String).Replace("`r`n", " ")
     Invoke-Expression $managerCmd
+    if ($LASTEXITCODE -ne 0) { throw "Kompilasi ProjectRManager-$arch.exe gagal (exit code $LASTEXITCODE)" }
 
     if ((Test-Path $agentExe) -and (Test-Path $managerExe)) {
         Write-Host "  -> [OK] Biner $arch berhasil dikompilasi!" -ForegroundColor Green

@@ -319,29 +319,177 @@ namespace ProjectR.Agent.Common
             return resp;
         }
 
-        public static bool PingServer(string serverUrl, int timeoutMs = 2500)
+        public static void ConfigureProxy(WebRequest req, string url, bool forceSystemProxy = false)
         {
-            if (string.IsNullOrEmpty(serverUrl)) return false;
+            if (req == null) return;
             try
             {
-                string url = SanitizeUrl(serverUrl) + "/api/agent/status";
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Accept = "application/json";
-                req.Timeout = timeoutMs;
-                req.ReadWriteTimeout = timeoutMs;
-                req.UserAgent = "ProjectR-Agent/" + AgentConfig.CurrentVersion + " (HealthCheck)";
-                req.Proxy = null;
-
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                if (forceSystemProxy)
                 {
-                    return (resp.StatusCode == HttpStatusCode.OK);
+                    IWebProxy fallbackProxy = WebRequest.DefaultWebProxy ?? WebRequest.GetSystemWebProxy();
+                    if (fallbackProxy != null)
+                    {
+                        fallbackProxy.Credentials = CredentialCache.DefaultCredentials;
+                        req.Proxy = fallbackProxy;
+                    }
+                    return;
                 }
+
+                IWebProxy sysProxy = WebRequest.GetSystemWebProxy();
+                if (sysProxy != null && !string.IsNullOrEmpty(url))
+                {
+                    Uri targetUri = new Uri(url);
+                    if (!sysProxy.IsBypassed(targetUri))
+                    {
+                        Uri proxyUri = sysProxy.GetProxy(targetUri);
+                        if (proxyUri != null && !string.Equals(proxyUri.Authority, targetUri.Authority, StringComparison.OrdinalIgnoreCase))
+                        {
+                            WebProxy wp = new WebProxy(proxyUri, true);
+                            wp.UseDefaultCredentials = true;
+                            req.Proxy = wp;
+                            return;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            req.Proxy = null;
+        }
+
+        public static WebClient CreateWebClient(string url = null, bool forceSystemProxy = false)
+        {
+            WebClient wc = new WebClient();
+            try
+            {
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288;
             }
             catch
             {
-                return false;
+                try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
             }
+
+            try
+            {
+                if (forceSystemProxy)
+                {
+                    IWebProxy fallbackProxy = WebRequest.DefaultWebProxy ?? WebRequest.GetSystemWebProxy();
+                    if (fallbackProxy != null)
+                    {
+                        fallbackProxy.Credentials = CredentialCache.DefaultCredentials;
+                        wc.Proxy = fallbackProxy;
+                    }
+                    return wc;
+                }
+
+                IWebProxy sysProxy = WebRequest.GetSystemWebProxy();
+                if (sysProxy != null && !string.IsNullOrEmpty(url))
+                {
+                    Uri targetUri = new Uri(url);
+                    if (!sysProxy.IsBypassed(targetUri))
+                    {
+                        Uri proxyUri = sysProxy.GetProxy(targetUri);
+                        if (proxyUri != null && !string.Equals(proxyUri.Authority, targetUri.Authority, StringComparison.OrdinalIgnoreCase))
+                        {
+                            WebProxy wp = new WebProxy(proxyUri, true);
+                            wp.UseDefaultCredentials = true;
+                            wc.Proxy = wp;
+                            return wc;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            wc.Proxy = null;
+            return wc;
+        }
+
+        public static string DownloadStringWithProxyFallback(string url, string userAgent = null, bool noCache = false)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    using (WebClient wc = CreateWebClient(url, attempt == 1))
+                    {
+                        if (!string.IsNullOrEmpty(userAgent)) wc.Headers[HttpRequestHeader.UserAgent] = userAgent;
+                        if (noCache)
+                        {
+                            wc.Headers.Add("Cache-Control", "no-cache, no-store, must-revalidate");
+                            wc.Headers.Add("Pragma", "no-cache");
+                        }
+                        return wc.DownloadString(url);
+                    }
+                }
+                catch (WebException wex)
+                {
+                    if (attempt == 0 && wex.Response == null) continue;
+                    throw;
+                }
+            }
+            return "";
+        }
+
+        public static string DownloadFileWithProxyFallback(string url, string destPath, string agentToken = null, string userAgent = null, bool noCache = false, string headerName = null)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    using (WebClient wc = CreateWebClient(url, attempt == 1))
+                    {
+                        if (!string.IsNullOrEmpty(agentToken)) wc.Headers.Add("X-Agent-Token", agentToken);
+                        if (!string.IsNullOrEmpty(userAgent)) wc.Headers[HttpRequestHeader.UserAgent] = userAgent;
+                        if (noCache)
+                        {
+                            wc.Headers.Add("Cache-Control", "no-cache, no-store, must-revalidate");
+                            wc.Headers.Add("Pragma", "no-cache");
+                        }
+                        wc.DownloadFile(url, destPath);
+                        if (!string.IsNullOrEmpty(headerName) && wc.ResponseHeaders != null)
+                        {
+                            return wc.ResponseHeaders[headerName];
+                        }
+                        return null;
+                    }
+                }
+                catch (WebException wex)
+                {
+                    if (attempt == 0 && wex.Response == null) continue;
+                    throw;
+                }
+            }
+            return null;
+        }
+
+        public static bool PingServer(string serverUrl, int timeoutMs = 2500)
+        {
+            if (string.IsNullOrEmpty(serverUrl)) return false;
+            string url = SanitizeUrl(serverUrl) + "/api/agent/status";
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                    req.Method = "GET";
+                    req.Accept = "application/json";
+                    req.Timeout = timeoutMs;
+                    req.ReadWriteTimeout = timeoutMs;
+                    req.UserAgent = "ProjectR-Agent/" + AgentConfig.CurrentVersion + " (HealthCheck)";
+                    ConfigureProxy(req, url, attempt == 1);
+
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        return (resp.StatusCode == HttpStatusCode.OK);
+                    }
+                }
+                catch
+                {
+                    if (attempt == 1) return false;
+                }
+            }
+            return false;
         }
 
         private static string PostJson(string url, object obj)
@@ -351,31 +499,38 @@ namespace ProjectR.Agent.Common
             string json = ser.Serialize(obj);
             byte[] bytes = Encoding.UTF8.GetBytes(json);
 
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
-            req.Method = "POST";
-            req.ContentType = "application/json; charset=utf-8";
-            req.Accept = "application/json";
-            req.ContentLength = bytes.Length;
-            req.Timeout = 15000;
-            req.UserAgent = "ProjectR-Agent/" + AgentConfig.CurrentVersion + " (Windows)";
-            req.Proxy = null;
-
-            using (Stream os = req.GetRequestStream())
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                os.Write(bytes, 0, bytes.Length);
-            }
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Accept = "application/json";
+                req.ContentLength = bytes.Length;
+                req.Timeout = 15000;
+                req.UserAgent = "ProjectR-Agent/" + AgentConfig.CurrentVersion + " (Windows)";
+                ConfigureProxy(req, url, attempt == 1);
 
-            try
-            {
-                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                try
                 {
-                    return sr.ReadToEnd();
+                    using (Stream os = req.GetRequestStream())
+                    {
+                        os.Write(bytes, 0, bytes.Length);
+                    }
+
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    {
+                        return sr.ReadToEnd();
+                    }
                 }
-            }
-            catch (WebException wex)
-            {
-                if (wex.Response != null)
+                catch (WebException wex)
+                {
+                    if (attempt == 0 && wex.Response == null && req.Proxy == null)
+                    {
+                        continue; // Retry once via system/WinHTTP proxy fallback
+                    }
+
+                    if (wex.Response != null)
                 {
                     string body = "";
                     HttpStatusCode code = HttpStatusCode.OK;
@@ -419,6 +574,8 @@ namespace ProjectR.Agent.Common
                 }
                 throw;
             }
+            }
+            return "";
         }
     }
 }

@@ -451,6 +451,7 @@ namespace ProjectR.Agent.Service
                     }
 
                     // Attach pending browser alerts to heartbeat
+                    List<BrowserAlertItem> sentAlerts = null;
                     lock (_alertLock)
                     {
                         // Drain alerts from user-session watcher (ProjectRManager IPC queue)
@@ -473,17 +474,38 @@ namespace ProjectR.Agent.Service
                             }
                         }
 
+                        if (_pendingBrowserAlerts.Count > 100)
+                        {
+                            _pendingBrowserAlerts.RemoveRange(0, _pendingBrowserAlerts.Count - 100);
+                        }
+
                         if (_pendingBrowserAlerts.Count > 0)
                         {
-                            hb.browser_alerts = new List<BrowserAlertItem>(_pendingBrowserAlerts);
-                            _pendingBrowserAlerts.Clear();
-                            Log("Melampirkan " + hb.browser_alerts.Count + " log peringatan browser ke heartbeat payload.");
+                            sentAlerts = new List<BrowserAlertItem>(_pendingBrowserAlerts);
+                            hb.browser_alerts = sentAlerts;
+                            Log("Melampirkan " + sentAlerts.Count + " log peringatan browser ke heartbeat payload.");
                         }
                     }
 
                     HeartbeatResponse hbResp = ApiClient.SendHeartbeat(cfg.ServerUrl, hb);
                     if (hbResp != null)
                     {
+                        if (sentAlerts != null && sentAlerts.Count > 0)
+                        {
+                            lock (_alertLock)
+                            {
+                                foreach (var item in sentAlerts)
+                                {
+                                    _pendingBrowserAlerts.Remove(item);
+                                }
+                            }
+                        }
+
+                        try
+                        {
+                            DeployExecutor.FlushPendingLogs(cfg.Token, Log);
+                        }
+                        catch { }
                         if (File.Exists(unlockFlagPath))
                         {
                             try { File.Delete(unlockFlagPath); } catch { }
@@ -596,10 +618,8 @@ namespace ProjectR.Agent.Service
         {
             try
             {
-                string logFile = Path.Combine(AgentConfig.GetConfigDirectory(), "agent.log");
-                string line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + msg + Environment.NewLine;
-                File.AppendAllText(logFile, line);
-                Console.WriteLine(line.TrimEnd());
+                AgentConfig.AppendRotatingLog("agent.log", msg, 5 * 1024 * 1024);
+                Console.WriteLine("[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + msg);
             }
             catch { }
         }

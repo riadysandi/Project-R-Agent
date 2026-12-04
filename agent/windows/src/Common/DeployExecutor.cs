@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Runtime.InteropServices;
+using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
 namespace ProjectR.Agent.Common
@@ -14,6 +15,16 @@ namespace ProjectR.Agent.Common
     public static class DeployExecutor
     {
         private static readonly object _deployLock = new object();
+        private static readonly object _queueLock = new object();
+        private const int MaxOfflineLogQueue = 100;
+
+        private class QueuedDeployLog
+        {
+            public string log_url { get; set; }
+            public string device_id { get; set; }
+            public string status { get; set; }
+            public string message { get; set; }
+        }
 
         [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
         private static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
@@ -91,17 +102,13 @@ namespace ProjectR.Agent.Common
             {
                 try
                 {
-                    using (WebClient wc = new WebClient())
-                    {
-                        try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { } // TLS 1.2
-                        wc.DownloadFile(task.wallpaper_url, destFile);
-                    }
+                    ApiClient.DownloadFileWithProxyFallback(task.wallpaper_url, destFile);
                     if (logger != null) logger("[DEPLOY] Berhasil mengunduh wallpaper baru ke: " + destFile);
                 }
                 catch (Exception ex)
                 {
                     if (logger != null) logger("[DEPLOY] Gagal mengunduh wallpaper: " + ex.Message);
-                    SendDeployLog(task.log_url, cfg != null ? cfg.Tag : null, "failed", "Gagal mengunduh file: " + ex.Message);
+                    SendDeployLog(task.log_url, cfg != null ? cfg.Tag : null, "failed", "Gagal mengunduh file: " + ex.Message, cfg != null ? cfg.Token : null);
                     return;
                 }
             }
@@ -267,14 +274,30 @@ namespace ProjectR.Agent.Common
             string tempPs1 = Path.Combine(tmpDir, "projectr_deploy_" + task.slug + "_" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".ps1");
             try
             {
-                using (WebClient wc = new WebClient())
+                string expectedSha256 = ApiClient.DownloadFileWithProxyFallback(
+                    task.script_url,
+                    tempPs1,
+                    cfg != null ? cfg.Token : null,
+                    null,
+                    false,
+                    "X-Script-SHA256");
+
+                string scriptContent = File.Exists(tempPs1) ? File.ReadAllText(tempPs1, Encoding.UTF8) : "";
+                string trimmedContent = (scriptContent ?? "").TrimStart();
+                if (string.IsNullOrWhiteSpace(trimmedContent) ||
+                    trimmedContent.StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
+                    trimmedContent.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
                 {
-                    try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; } catch { }
-                    if (cfg != null && !string.IsNullOrEmpty(cfg.Token))
+                    throw new Exception("Konten skrip tidak valid atau kosong.");
+                }
+
+                if (!string.IsNullOrEmpty(expectedSha256))
+                {
+                    string actualSha256 = GetSha256Hash(tempPs1);
+                    if (!string.Equals(actualSha256, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase))
                     {
-                        wc.Headers.Add("X-Agent-Token", cfg.Token);
+                        throw new Exception("Verifikasi SHA-256 skrip gagal (korup atau berubah saat transfer).");
                     }
-                    wc.DownloadFile(task.script_url, tempPs1);
                 }
 
                 ProcessStartInfo psi = new ProcessStartInfo();
@@ -322,32 +345,173 @@ namespace ProjectR.Agent.Common
             }
         }
 
+        private static string GetQueueFilePath()
+        {
+            return Path.Combine(AgentConfig.GetConfigDirectory(), "deploy_log_queue.json");
+        }
+
+        private static List<QueuedDeployLog> LoadQueuedLogs()
+        {
+            try
+            {
+                string path = GetQueueFilePath();
+                if (!File.Exists(path)) return new List<QueuedDeployLog>();
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(json)) return new List<QueuedDeployLog>();
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                return ser.Deserialize<List<QueuedDeployLog>>(json) ?? new List<QueuedDeployLog>();
+            }
+            catch
+            {
+                return new List<QueuedDeployLog>();
+            }
+        }
+
+        private static void SaveQueuedLogs(List<QueuedDeployLog> items)
+        {
+            try
+            {
+                string path = GetQueueFilePath();
+                if (items == null || items.Count == 0)
+                {
+                    if (File.Exists(path)) File.Delete(path);
+                    return;
+                }
+                if (items.Count > MaxOfflineLogQueue)
+                {
+                    items = items.GetRange(items.Count - MaxOfflineLogQueue, MaxOfflineLogQueue);
+                }
+                JavaScriptSerializer ser = new JavaScriptSerializer();
+                File.WriteAllText(path, ser.Serialize(items), new UTF8Encoding(false));
+            }
+            catch { }
+        }
+
+        private static void EnqueueDeployLog(string logUrl, string deviceId, string status, string message)
+        {
+            if (string.IsNullOrEmpty(logUrl)) return;
+            lock (_queueLock)
+            {
+                var list = LoadQueuedLogs();
+                list.Add(new QueuedDeployLog
+                {
+                    log_url = logUrl,
+                    device_id = deviceId ?? Environment.MachineName,
+                    status = status ?? "info",
+                    message = message ?? ""
+                });
+                SaveQueuedLogs(list);
+            }
+        }
+
+        public static void FlushPendingLogs(string token, Action<string> logger = null)
+        {
+            List<QueuedDeployLog> pending;
+            lock (_queueLock)
+            {
+                pending = LoadQueuedLogs();
+                if (pending.Count == 0) return;
+                SaveQueuedLogs(new List<QueuedDeployLog>());
+            }
+
+            var remaining = new List<QueuedDeployLog>();
+            foreach (var item in pending)
+            {
+                if (!TryPostDeployLog(item.log_url, item.device_id, item.status, item.message, token))
+                {
+                    remaining.Add(item);
+                }
+            }
+
+            if (remaining.Count > 0)
+            {
+                lock (_queueLock)
+                {
+                    var current = LoadQueuedLogs();
+                    remaining.AddRange(current);
+                    SaveQueuedLogs(remaining);
+                }
+            }
+            else if (logger != null)
+            {
+                logger("[DEPLOY] Berhasil mengirim ulang " + pending.Count + " antrean log deploy offline.");
+            }
+        }
+
+        private static bool TryPostDeployLog(string logUrl, string deviceId, string status, string message, string token = null)
+        {
+            if (string.IsNullOrEmpty(logUrl)) return true;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                try
+                {
+                    JavaScriptSerializer ser = new JavaScriptSerializer();
+                    string json = ser.Serialize(new
+                    {
+                        device_id = deviceId ?? Environment.MachineName,
+                        status = status ?? "info",
+                        message = message ?? ""
+                    });
+                    byte[] bytes = Encoding.UTF8.GetBytes(json);
+
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(logUrl);
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    if (!string.IsNullOrEmpty(token))
+                    {
+                        req.Headers["X-Agent-Token"] = token;
+                    }
+                    req.Timeout = 8000;
+                    req.ContentLength = bytes.Length;
+                    ApiClient.ConfigureProxy(req, logUrl, attempt == 1);
+
+                    using (Stream stream = req.GetRequestStream())
+                    {
+                        stream.Write(bytes, 0, bytes.Length);
+                    }
+
+                    using (WebResponse resp = req.GetResponse()) { }
+                    return true;
+                }
+                catch
+                {
+                    if (attempt == 1) return false;
+                }
+            }
+            return false;
+        }
+
         private static void SendDeployLog(string logUrl, string deviceId, string status, string message, string token = null)
         {
             if (string.IsNullOrEmpty(logUrl)) return;
+            if (!TryPostDeployLog(logUrl, deviceId, status, message, token))
+            {
+                EnqueueDeployLog(logUrl, deviceId, status, message);
+            }
+        }
+
+        private static string GetSha256Hash(string filePath)
+        {
             try
             {
-                string json = "{\"device_id\":\"" + (deviceId ?? Environment.MachineName) + "\",\"status\":\"" + status + "\",\"message\":\"" + (message ?? "").Replace("\"", "'") + "\"}";
-                byte[] bytes = Encoding.UTF8.GetBytes(json);
-
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(logUrl);
-                req.Method = "POST";
-                req.ContentType = "application/json";
-                if (!string.IsNullOrEmpty(token))
+                using (SHA256 sha = SHA256.Create())
                 {
-                    req.Headers["X-Agent-Token"] = token;
+                    using (FileStream stream = File.OpenRead(filePath))
+                    {
+                        byte[] hash = sha.ComputeHash(stream);
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < hash.Length; i++)
+                        {
+                            sb.Append(hash[i].ToString("x2"));
+                        }
+                        return sb.ToString();
+                    }
                 }
-                req.Timeout = 8000;
-                req.ContentLength = bytes.Length;
-
-                using (Stream stream = req.GetRequestStream())
-                {
-                    stream.Write(bytes, 0, bytes.Length);
-                }
-
-                using (WebResponse resp = req.GetResponse()) { }
             }
-            catch { }
+            catch
+            {
+                return "";
+            }
         }
 
         private static string GetMd5Hash(string filePath)

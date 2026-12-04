@@ -107,14 +107,11 @@ namespace ProjectR.Agent.Common
             try
             {
                 if (logger != null) logger("[AUTO-UPDATE] Mengunduh manifest rilis: " + manifestUrl);
-                using (WebClient wc = new WebClient())
-                {
-                    wc.Headers[HttpRequestHeader.UserAgent] = "ProjectR-Agent-Updater/" + AgentConfig.CurrentVersion;
-                    wc.Headers.Add("Cache-Control", "no-cache, no-store, must-revalidate");
-                    wc.Headers.Add("Pragma", "no-cache");
-                    string manifestJson = wc.DownloadString(manifestUrl);
-                    expectedSha256 = ExtractSha256FromManifest(manifestJson, installerName);
-                }
+                string manifestJson = ApiClient.DownloadStringWithProxyFallback(
+                    manifestUrl,
+                    "ProjectR-Agent-Updater/" + AgentConfig.CurrentVersion,
+                    true);
+                expectedSha256 = ExtractSha256FromManifest(manifestJson, installerName);
             }
             catch (Exception ex)
             {
@@ -129,13 +126,12 @@ namespace ProjectR.Agent.Common
                 try { File.Delete(tempDownloadPath); } catch { }
             }
 
-            using (WebClient wc = new WebClient())
-            {
-                wc.Headers[HttpRequestHeader.UserAgent] = "ProjectR-Agent-Updater/" + AgentConfig.CurrentVersion;
-                wc.Headers.Add("Cache-Control", "no-cache, no-store, must-revalidate");
-                wc.Headers.Add("Pragma", "no-cache");
-                wc.DownloadFile(downloadUrl, tempDownloadPath);
-            }
+            ApiClient.DownloadFileWithProxyFallback(
+                downloadUrl,
+                tempDownloadPath,
+                null,
+                "ProjectR-Agent-Updater/" + AgentConfig.CurrentVersion,
+                true);
 
             // Step 3: Validate integrity and size
             FileInfo fi = new FileInfo(tempDownloadPath);

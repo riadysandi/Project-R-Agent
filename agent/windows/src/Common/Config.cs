@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Web.Script.Serialization;
@@ -43,7 +44,81 @@ namespace ProjectR.Agent.Common
 
     public class AgentConfig
     {
-        public const string CurrentVersion = "2.5.7";
+        public const string CurrentVersion = "2.5.8";
+        private const string DpapiPrefix = "dpapi:";
+        private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("ProjectR-Agent-Config-v1");
+        private static readonly object _logSync = new object();
+
+        public static bool IsDpapiProtected(string value)
+        {
+            return !string.IsNullOrEmpty(value) && value.StartsWith(DpapiPrefix, StringComparison.Ordinal);
+        }
+
+        public static string ProtectSecret(string plain)
+        {
+            if (string.IsNullOrEmpty(plain)) return "";
+            if (IsDpapiProtected(plain)) return plain;
+            try
+            {
+                byte[] plainBytes = Encoding.UTF8.GetBytes(plain);
+                byte[] encBytes = ProtectedData.Protect(plainBytes, DpapiEntropy, DataProtectionScope.LocalMachine);
+                return DpapiPrefix + Convert.ToBase64String(encBytes);
+            }
+            catch
+            {
+                return plain;
+            }
+        }
+
+        public static string UnprotectSecret(string stored)
+        {
+            if (string.IsNullOrEmpty(stored)) return "";
+            if (!IsDpapiProtected(stored)) return stored;
+            try
+            {
+                string b64 = stored.Substring(DpapiPrefix.Length);
+                byte[] encBytes = Convert.FromBase64String(b64);
+                byte[] plainBytes = ProtectedData.Unprotect(encBytes, DpapiEntropy, DataProtectionScope.LocalMachine);
+                return Encoding.UTF8.GetString(plainBytes);
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public static void AppendRotatingLog(string fileName, string message, long maxBytes = 5 * 1024 * 1024)
+        {
+            lock (_logSync)
+            {
+                try
+                {
+                    string dir = GetConfigDirectory();
+                    string logPath = Path.Combine(dir, fileName);
+                    if (File.Exists(logPath))
+                    {
+                        FileInfo fi = new FileInfo(logPath);
+                        if (fi.Length >= maxBytes)
+                        {
+                            string backupName = Path.GetFileNameWithoutExtension(fileName) + ".1" + Path.GetExtension(fileName);
+                            string backupPath = Path.Combine(dir, backupName);
+                            if (File.Exists(backupPath))
+                            {
+                                try { File.Delete(backupPath); } catch { }
+                            }
+                            try { File.Move(logPath, backupPath); }
+                            catch
+                            {
+                                try { File.WriteAllText(logPath, ""); } catch { }
+                            }
+                        }
+                    }
+                    string line = "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] " + message + Environment.NewLine;
+                    File.AppendAllText(logPath, line, new UTF8Encoding(false));
+                }
+                catch { }
+            }
+        }
 
         public string ServerUrl { get; set; }
         public string Token { get; set; }
@@ -166,6 +241,7 @@ namespace ProjectR.Agent.Common
                                     LockState state = ser.Deserialize<LockState>(json);
                                     if (state != null)
                                     {
+                                        state.UnlockPassword = UnprotectSecret(state.UnlockPassword);
                                         _lastValidLockState = state;
                                         return state;
                                     }
@@ -214,8 +290,16 @@ namespace ProjectR.Agent.Common
                 {
                     try
                     {
+                        LockState persistedState = new LockState
+                        {
+                            IsLocked = state.IsLocked,
+                            UnlockPassword = ProtectSecret(state.UnlockPassword),
+                            LockedAt = state.LockedAt,
+                            IsCmdDisabled = state.IsCmdDisabled,
+                            IsTaskMgrDisabled = state.IsTaskMgrDisabled
+                        };
                         JavaScriptSerializer ser = new JavaScriptSerializer();
-                        string json = ser.Serialize(state);
+                        string json = ser.Serialize(persistedState);
                         string tmpPath = path + ".tmp";
 
                         using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
@@ -372,6 +456,15 @@ namespace ProjectR.Agent.Common
             }
 
             bool needsSave = false;
+            bool tokenWasPlaintext = !string.IsNullOrEmpty(cfg.Token) && !IsDpapiProtected(cfg.Token);
+            if (!string.IsNullOrEmpty(cfg.Token))
+            {
+                cfg.Token = UnprotectSecret(cfg.Token);
+            }
+            if (tokenWasPlaintext && fileExisted)
+            {
+                needsSave = true;
+            }
             if (cfg.Version != CurrentVersion)
             {
                 cfg.Version = CurrentVersion;
@@ -405,8 +498,41 @@ namespace ProjectR.Agent.Common
             {
                 try { cfg.Save(); } catch { }
             }
+            else if (!string.IsNullOrEmpty(cfg.ServerUrl) && !string.IsNullOrEmpty(cfg.Token))
+            {
+                ScrubTokenFromIni();
+            }
 
             return cfg;
+        }
+
+        private static void ScrubTokenFromIni()
+        {
+            try
+            {
+                string iniPath = GetIniFilePath();
+                if (!File.Exists(iniPath)) return;
+
+                string[] lines = File.ReadAllLines(iniPath, Encoding.UTF8);
+                bool hasTokenLine = false;
+                var kept = new System.Collections.Generic.List<string>();
+                foreach (string line in lines)
+                {
+                    string trimmed = line.Trim();
+                    if (trimmed.StartsWith("Token=", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasTokenLine = true;
+                        continue;
+                    }
+                    kept.Add(line);
+                }
+
+                if (hasTokenLine)
+                {
+                    File.WriteAllLines(iniPath, kept.ToArray(), new UTF8Encoding(false));
+                }
+            }
+            catch { }
         }
 
         public void Save()
@@ -419,8 +545,19 @@ namespace ProjectR.Agent.Common
                 try { File.SetAttributes(path, FileAttributes.Normal); } catch { }
             }
 
+            var persistedConfig = new
+            {
+                ServerUrl = this.ServerUrl ?? "",
+                Token = ProtectSecret(this.Token),
+                Tag = this.Tag ?? "",
+                Version = this.Version ?? CurrentVersion,
+                DeviceId = this.DeviceId ?? "",
+                HeartbeatIntervalSeconds = this.HeartbeatIntervalSeconds,
+                InstalledAt = this.InstalledAt ?? ""
+            };
+
             JavaScriptSerializer serializer = new JavaScriptSerializer();
-            string json = serializer.Serialize(this);
+            string json = serializer.Serialize(persistedConfig);
             string tmpPath = path + ".tmp";
             using (FileStream fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
             using (StreamWriter sw = new StreamWriter(fs, new UTF8Encoding(false)))
@@ -447,6 +584,11 @@ namespace ProjectR.Agent.Common
                     try { File.SetAttributes(tagPath, FileAttributes.Normal); } catch { }
                 }
                 File.WriteAllText(tagPath, Tag.Trim(), new UTF8Encoding(false));
+            }
+
+            if (!string.IsNullOrEmpty(ServerUrl) && !string.IsNullOrEmpty(Token))
+            {
+                ScrubTokenFromIni();
             }
         }
 

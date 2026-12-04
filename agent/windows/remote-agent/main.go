@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"log"
@@ -9,6 +10,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -18,12 +21,18 @@ import (
 )
 
 var (
-	modKernel32     = syscall.NewLazyDLL("kernel32.dll")
-	procCreateMutex = modKernel32.NewProc("CreateMutexW")
+	modKernel32            = syscall.NewLazyDLL("kernel32.dll")
+	procCreateMutex        = modKernel32.NewProc("CreateMutexW")
+	procLocalFree          = modKernel32.NewProc("LocalFree")
+	modCrypt32             = syscall.NewLazyDLL("crypt32.dll")
+	procCryptUnprotectData = modCrypt32.NewProc("CryptUnprotectData")
 )
 
 var (
-	version = "2.5.5"
+	version = "2.5.8"
+
+	dpapiPrefix  = "dpapi:"
+	dpapiEntropy = []byte("ProjectR-Agent-Config-v1")
 
 	serverFlag   = flag.String("server", "", "Project R Relay / Server URL")
 	deviceIDFlag = flag.String("device-id", "", "Device ID (defaults to hardware UUID or registry)")
@@ -39,6 +48,75 @@ type AgentConfigFile struct {
 	Tag       string `json:"Tag"`
 	Version   string `json:"Version"`
 	DeviceId  string `json:"DeviceId"`
+}
+
+type dataBlob struct {
+	cbData uint32
+	pbData *byte
+}
+
+func newDataBlob(d []byte) *dataBlob {
+	if len(d) == 0 {
+		return &dataBlob{}
+	}
+	return &dataBlob{
+		pbData: &d[0],
+		cbData: uint32(len(d)),
+	}
+}
+
+func decryptDPAPIIfNeeded(stored string) string {
+	if !strings.HasPrefix(stored, dpapiPrefix) {
+		return stored
+	}
+	enc, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, dpapiPrefix))
+	if err != nil || len(enc) == 0 {
+		return ""
+	}
+	inBlob := newDataBlob(enc)
+	entropyBlob := newDataBlob(dpapiEntropy)
+	var outBlob dataBlob
+	r, _, _ := procCryptUnprotectData.Call(
+		uintptr(unsafe.Pointer(inBlob)),
+		0,
+		uintptr(unsafe.Pointer(entropyBlob)),
+		0,
+		0,
+		0x01, // CRYPTPROTECT_UI_FORBIDDEN
+		uintptr(unsafe.Pointer(&outBlob)),
+	)
+	if r == 0 || outBlob.pbData == nil {
+		return ""
+	}
+	defer procLocalFree.Call(uintptr(unsafe.Pointer(outBlob.pbData)))
+	plain := unsafe.Slice(outBlob.pbData, outBlob.cbData)
+	return string(bytes.Clone(plain))
+}
+
+type rotatingLogWriter struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if info, err := os.Stat(w.path); err == nil && info.Size() >= w.maxBytes {
+		backupPath := strings.TrimSuffix(w.path, filepath.Ext(w.path)) + ".1" + filepath.Ext(w.path)
+		_ = os.Remove(backupPath)
+		if err := os.Rename(w.path, backupPath); err != nil {
+			_ = os.Truncate(w.path, 0)
+		}
+	}
+
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	return f.Write(p)
 }
 
 func loadExistingAgentConfig() *AgentConfigFile {
@@ -61,6 +139,7 @@ func loadExistingAgentConfig() *AgentConfigFile {
 		log.Printf("[Main] Failed to parse agent.json: %v", err)
 		return nil
 	}
+	cfg.Token = decryptDPAPIIfNeeded(cfg.Token)
 	return &cfg
 }
 
@@ -102,11 +181,10 @@ func main() {
 	}
 	logDir := filepath.Join(commonAppData, "ProjectR", "Agent")
 	_ = os.MkdirAll(logDir, 0755)
-	logFile, err := os.OpenFile(filepath.Join(logDir, "remote.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-	if err == nil {
-		defer logFile.Close()
-		log.SetOutput(logFile)
-	}
+	log.SetOutput(&rotatingLogWriter{
+		path:     filepath.Join(logDir, "remote.log"),
+		maxBytes: 5 * 1024 * 1024,
+	})
 
 	defer func() {
 		if r := recover(); r != nil {
